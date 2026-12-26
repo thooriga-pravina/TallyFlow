@@ -28,9 +28,9 @@ BILL_COLS: List[Tuple[str, str, int, str, str]] = [
     ("item", "Item / service", 26, "opt", "What was bought on this line, e.g. Steel rods, Freight. Empty = Goods/Services."),
     ("group", "Goes to (Tally group)", 20, "opt", "Where this line is posted in Tally. Empty = Fixed Assets."),
     ("amount", "Amount before GST (Rs.)", 16, "req", "This line WITHOUT GST. More than 0."),
-    ("gst_rate", "GST rate %", 10, "opt", "0, 5, 12, 18 or 28 (any rate works). Empty or 0 = no GST on this line."),
-    ("gst_amount", "GST amount as on bill (Rs.)", 14, "opt", "Only if the bill's GST differs from amount x rate by a few paise: type the GST printed on the bill."),
-    ("gst_kind", "GST type", 14, "opt", "CGST + SGST (same state) or IGST (other state). Empty = CGST + SGST. Same for every line of one bill."),
+    ("cgst", "CGST (Rs.)", 12, "opt", "CGST amount as printed, same state. Fill SGST too (the same amount). Leave IGST empty."),
+    ("sgst", "SGST (Rs.)", 12, "opt", "SGST amount, the same as CGST."),
+    ("igst", "IGST (Rs.)", 12, "opt", "IGST amount, other state. Leave CGST and SGST empty."),
     ("credit_days", "Credit days", 10, "opt", "Days to pay (due date = bill date + days). Empty = the usual days."),
     ("tds", "TDS", 15, "opt", "Deduct, Exempt or Not applicable. Needed when TDS is on for the company. Fill it on the bill's first line."),
     ("tds_section", "TDS section code", 22, "opt", "From the 'TDS sections' sheet, e.g. 393(1) Sl. 2(ii)(a). Needed for Deduct and Exempt."),
@@ -47,6 +47,44 @@ INVOICE_COLS: List[Tuple[str, str, int, str, str]] = [
     ("ledger", "Sales ledger", 22, "req", "The income ledger in Tally, e.g. Sales. A new name is created under the Tally group in the last column (you tick to allow it)."),
     ("description", "Description", 28, "opt", "What was sold on this line. Printed on the invoice."),
     ("amount", "Amount before GST (Rs.)", 16, "req", "This line WITHOUT GST. More than 0."),
+    ("cgst", "CGST (Rs.)", 12, "opt", "CGST amount as printed, same state. Fill SGST too (the same amount). Leave IGST empty."),
+    ("sgst", "SGST (Rs.)", 12, "opt", "SGST amount, the same as CGST."),
+    ("igst", "IGST (Rs.)", 12, "opt", "IGST amount, other state. Leave CGST and SGST empty."),
+    ("credit_days", "Credit days", 10, "opt", "Days the customer has to pay. Empty = the usual days."),
+    ("customer_group", "New customer group", 20, "opt", "Only for a customer not yet in Tally. Empty = Sundry Debtors."),
+    ("gst_calc", "GST (worked out)", 13, "calc", "CGST + SGST or IGST, filled by the formula. Not imported."),
+    ("line_total", "Line total (worked out)", 15, "calc", "Amount + GST, filled by the formula. Not imported."),
+    # added later, so it sits last: files filled in the earlier template are still read
+    ("ledger_group", "Tally group (new sales ledger)", 22, "opt", "Only for a sales ledger not yet in Tally: Sales Accounts, Direct Incomes or Indirect Incomes. Empty = Sales Accounts."),
+    ("gstin", "Customer GST number", 22, "opt", "The customer's 15-character GST number (GSTIN). Saved on the customer in Tally if it has none."),
+]
+# The earlier template (GST rate % and GST type): files filled in it are still read
+OLD_BILL_COLS = [
+    ("date", "Bill date", 13, "req", "Date on the supplier's bill, e.g. 02-12-2026. Same for every line of one bill."),
+    ("party", "Supplier name", 30, "req", "As the supplier ledger in Tally. TallyFlow suggests the closest name when it is not found."),
+    ("ref", "Bill / invoice no", 18, "req", "The supplier's bill number. Several lines of ONE bill: give them the same supplier and bill number."),
+    ("item", "Item / service", 26, "opt", "What was bought on this line, e.g. Steel rods, Freight. Empty = Goods/Services."),
+    ("group", "Goes to (Tally group)", 20, "opt", "Where this line is posted in Tally. Empty = Fixed Assets."),
+    ("amount", "Amount before GST (Rs.)", 16, "req", "This line WITHOUT GST. More than 0."),
+    ("gst_rate", "GST rate %", 10, "opt", "0, 5, 12, 18 or 28 (any rate works). Empty or 0 = no GST on this line."),
+    ("gst_amount", "GST amount as on bill (Rs.)", 14, "opt", "Only if the bill's GST differs from amount x rate by a few paise: type the GST printed on the bill."),
+    ("gst_kind", "GST type", 14, "opt", "CGST + SGST (same state) or IGST (other state). Empty = CGST + SGST. Same for every line of one bill."),
+    ("credit_days", "Credit days", 10, "opt", "Days to pay (due date = bill date + days). Empty = the usual days."),
+    ("tds", "TDS", 15, "opt", "Deduct, Exempt or Not applicable. Needed when TDS is on for the company. Fill it on the bill's first line."),
+    ("tds_section", "TDS section code", 22, "opt", "From the 'TDS sections' sheet, e.g. 393(1) Sl. 2(ii)(a). Needed for Deduct and Exempt."),
+    ("tds_rate", "TDS rate % (rates in force only)", 14, "opt", "Only for sections marked 'rate in force' on the TDS sections sheet."),
+    ("tds_reason", "Why TDS does not apply", 30, "opt", "Needed when TDS is Not applicable, e.g. 'Goods purchase, below Rs. 50 lakh'."),
+    ("line_total", "Line total (worked out)", 15, "calc", "Amount + GST, filled by the formula. Not imported; for checking against the bill."),
+    # added later, so it sits last: files filled in the earlier template are still read
+    ("gstin", "Supplier GST number", 22, "opt", "The supplier's 15-character GST number (GSTIN). Saved on the supplier in Tally if it has none. Fill it on the bill's first line."),
+]
+OLD_INVOICE_COLS = [
+    ("date", "Invoice date", 13, "req", "Date of the invoice, e.g. 02-12-2026. Same for every line of one invoice."),
+    ("party", "Customer name", 30, "req", "As the customer ledger in Tally. A new name becomes a new customer (you tick to allow it)."),
+    ("ref", "Invoice no", 20, "opt", "Empty = TallyFlow gives the next number and the row is one invoice. Several lines on ONE invoice: same invoice number."),
+    ("ledger", "Sales ledger", 22, "req", "The income ledger in Tally, e.g. Sales. A new name is created under the Tally group in the last column (you tick to allow it)."),
+    ("description", "Description", 28, "opt", "What was sold on this line. Printed on the invoice."),
+    ("amount", "Amount before GST (Rs.)", 16, "req", "This line WITHOUT GST. More than 0."),
     ("gst_rate", "GST rate %", 10, "opt", "0, 5, 12, 18 or 28 (any rate works). Empty or 0 = no GST on this line."),
     ("gst_kind", "GST type", 14, "opt", "CGST + SGST (same state) or IGST (other state). Empty = CGST + SGST."),
     ("credit_days", "Credit days", 10, "opt", "Days the customer has to pay. Empty = the usual days."),
@@ -57,6 +95,7 @@ INVOICE_COLS: List[Tuple[str, str, int, str, str]] = [
     ("ledger_group", "Tally group (new sales ledger)", 22, "opt", "Only for a sales ledger not yet in Tally: Sales Accounts, Direct Incomes or Indirect Incomes. Empty = Sales Accounts."),
     ("gstin", "Customer GST number", 22, "opt", "The customer's 15-character GST number (GSTIN). Saved on the customer in Tally if it has none."),
 ]
+OLD_COLS = {"bill": OLD_BILL_COLS, "invoice": OLD_INVOICE_COLS}
 INCOME_GROUPS = ["Sales Accounts", "Direct Incomes", "Indirect Incomes"]
 MODES = ["Cash", "UPI", "Cheque", "NEFT"]
 _MONEY_TAIL = [
@@ -123,8 +162,8 @@ def _header(ws, kind: str) -> None:
 
 
 def _formulas(ws, kind: str, r: int) -> None:
-    a, g, ga = _col(kind, "amount"), _col(kind, "gst_rate"), (_col(kind, "gst_amount") if kind == "bill" else None)
-    gst = f'IF({ga}{r}<>"",N({ga}{r}),ROUND(N({a}{r})*N({g}{r})/100,2))' if ga else f"ROUND(N({a}{r})*N({g}{r})/100,2)"
+    a = _col(kind, "amount")
+    gst = "+".join(f"N({_col(kind, k)}{r})" for k in ("cgst", "sgst", "igst"))
     if kind == "invoice":
         c = ws[f"{_col(kind, 'gst_calc')}{r}"]
         c.value, c.fill, c.number_format = f'=IF({a}{r}="","",{gst})', GREY, "#,##0.00"
@@ -161,6 +200,7 @@ def _how(ws, kind: str) -> None:
     tips = ["- Amounts: numbers only; Rs. signs and commas are accepted too (12,500.50).",
             "- Dates: type them as dates (02-12-2026). A date that could be read two ways is shown as Check.",
             "- Do not change the column headings or their order. Empty rows are ignored. At most 500 rows per file.",
+            "- GST: type the amounts printed on the " + doc + ". Same state: CGST and SGST (equal). Other state: IGST only. No GST: leave all three empty.",
             "- See the 'Example' sheet."]
     if kind == "bill":
         tips.insert(1, "- TDS is worked out by TallyFlow from the section, the PAN and the year's total, as on Add Bill. You do not type the TDS amount.")
@@ -178,20 +218,20 @@ def _how(ws, kind: str) -> None:
 
 
 EXAMPLE_BILLS = [
-    [date(2026, 12, 2), "Sharma Stationers", "SS/1045", "Printing & Stationery", "Indirect Expenses", 1000, 18, None, "CGST + SGST", 15,
+    [date(2026, 12, 2), "Sharma Stationers", "SS/1045", "Printing & Stationery", "Indirect Expenses", 1000, 90, 90, None, 15,
      "Not applicable", None, None, "Goods purchase, below Rs. 50 lakh in the year"],
-    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Steel rods", "Purchase Accounts", 60000, 18, None, "IGST", 30,
+    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Steel rods", "Purchase Accounts", 60000, None, None, 10800, 30,
      "Not applicable", None, None, "Goods purchase"],
-    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Cement", "Purchase Accounts", 20000, 28, None, None, None, None, None, None, None],
-    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Freight", "Direct Expenses", 2000, 5, None, None, None, None, None, None, None],
-    [date(2026, 12, 5), "Ravi Builders", "RB-311", "Office repair work", "Indirect Expenses", 200000, 18, None, "CGST + SGST", None,
+    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Cement", "Purchase Accounts", 20000, None, None, 5600, None, None, None, None, None],
+    [date(2026, 12, 3), "Ravi Steel Traders", "RST/889", "Freight", "Direct Expenses", 2000, None, None, 100, None, None, None, None, None],
+    [date(2026, 12, 5), "Ravi Builders", "RB-311", "Office repair work", "Indirect Expenses", 200000, 18000, 18000, None, None,
      "Deduct", "393(1) Sl. 6(i)(b)", None, None],
 ]
 EXAMPLE_INVOICES = [
-    [date(2026, 12, 2), "Asha Stores", None, "Sales", "Printer paper - 20 boxes", 10000, 18, "CGST + SGST", 15, None],
-    [date(2026, 12, 3), "Meena Traders", "INV/2026-27/101", "Course Fees", "Tally course - December batch", 20000, 18, "CGST + SGST", 30, None],
-    [date(2026, 12, 3), "Meena Traders", "INV/2026-27/101", "Sales", "Course books", 1500, 0, "CGST + SGST", 30, None],
-    [date(2026, 12, 5), "Delhi Tech Pvt Ltd", None, "Sales", "Software licence", 50000, 18, "IGST", 45, "Sundry Debtors"],
+    [date(2026, 12, 2), "Asha Stores", None, "Sales", "Printer paper - 20 boxes", 10000, 900, 900, None, 15, None],
+    [date(2026, 12, 3), "Meena Traders", "INV/2026-27/101", "Course Fees", "Tally course - December batch", 20000, 1800, 1800, None, 30, None],
+    [date(2026, 12, 3), "Meena Traders", "INV/2026-27/101", "Sales", "Course books", 1500, None, None, None, 30, None],
+    [date(2026, 12, 5), "Delhi Tech Pvt Ltd", None, "Sales", "Software licence", 50000, None, None, 9000, 45, "Sundry Debtors"],
 ]
 
 
@@ -295,7 +335,6 @@ def build(kind: str, sections: Sequence[Dict[str, Any]] = (), parties: Sequence[
         ws.add_data_validation(v)
         v.add(f"{rng_col}2:{rng_col}{last}")
 
-    dv(_col(kind, "gst_kind"), "=Lists!$A$1:$A$2", "GST type", "Choose CGST + SGST or IGST.")
     if columns["D"]:
         dv(_col(kind, "party"), f"=Lists!$D$1:$D${len(columns['D'])}", "Name", "Not in Tally yet. Keep it only if it is right.", strict=False)
     if kind == "bill":
@@ -310,7 +349,7 @@ def build(kind: str, sections: Sequence[Dict[str, Any]] = (), parties: Sequence[
     if kind != "bill" and columns["E"]:
         dv(_col(kind, "ledger"), f"=Lists!$E$1:$E${len(columns['E'])}", "Sales ledger", "Not in Tally yet. Keep it only if it is right.", strict=False)
     for key, kw in (("amount", dict(type="decimal", operator="greaterThan", formula1="0")),
-                    ("gst_rate", dict(type="decimal", operator="between", formula1="0", formula2="100")),
+                    *((k, dict(type="decimal", operator="greaterThanOrEqual", formula1="0")) for k in ("cgst", "sgst", "igst")),
                     ("credit_days", dict(type="whole", operator="between", formula1="0", formula2="365"))):
         v = DataValidation(allow_blank=True, showErrorMessage=True, errorTitle="Number", error="Type a number in the allowed range.", **kw)
         ws.add_data_validation(v)
@@ -329,7 +368,7 @@ def build(kind: str, sections: Sequence[Dict[str, Any]] = (), parties: Sequence[
         ex[f"A{i}"].number_format = "DD-MM-YYYY"
         _formulas(ex, kind, i)
     note = ("Example only, never imported. Rows 3-5 have the same supplier and bill number, so they are ONE bill with three lines "
-            "(steel 18%, cement 28%, freight 5%)." if kind == "bill" else
+            "(steel, cement, freight)." if kind == "bill" else
             "Example only, never imported. Rows 3 and 4 have the same invoice number, so they are ONE invoice with two lines.")
     ex.cell(row=len(rows) + 3, column=1, value=note).font = Font(italic=True, color="808080")
     wb.active = 1

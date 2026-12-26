@@ -1,10 +1,11 @@
 import React from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { TypeOrPick } from '../Common/TypeOrPick';
+import { GstBoxes, gstDiffers } from '../Gst/GstBoxes';
 
 /** One line of a bill with several items / GST rates. The amount is before GST, or holds the GST when "GST is included".
  *  `customRate`: the user is typing their own GST %. */
-export interface BillLineDraft { item: string; group: string; amount: string; rate: string; customRate?: boolean }
+export interface BillLineDraft { item: string; group: string; amount: string; rate: string; customRate?: boolean; gstTyped?: number | null }
 export type GstKind = 'intra' | 'inter';
 
 export const GST_RATES = ['0', '5', '12', '18', '28'];
@@ -14,9 +15,10 @@ const money2 = (n: number) => Math.round(n * 100) / 100;
 export function lineParts(l: BillLineDraft, included = false) {
   const typed = parseFloat(l.amount) || 0;
   const rate = parseFloat(l.rate) || 0;
-  if (!included) return { base: typed, gst: money2((typed * rate) / 100) };
+  const own = rate > 0 ? l.gstTyped ?? null : null;            // CGST + SGST / IGST typed as on the bill
+  if (!included) return { base: typed, gst: own ?? money2((typed * rate) / 100) };
   const base = money2((typed * 100) / (100 + rate));
-  return { base, gst: money2(typed - base) };
+  return own === null ? { base, gst: money2(typed - base) } : { base: money2(typed - own), gst: own };
 }
 
 /** Before GST, GST and total of the lines. */
@@ -35,6 +37,10 @@ export function linesProblem(lines: BillLineDraft[], included = false): string {
     if (!((parseFloat(l.amount) || 0) > 0)) return `Line ${i + 1}: type the amount${included ? '' : ' before GST'}.`;
     const rate = parseFloat(l.rate);
     if (l.customRate && !(rate >= 0 && rate <= 100)) return `Line ${i + 1}: type the GST % (0 to 100).`;
+    if (l.gstTyped != null && rate > 0) {
+      const wrong = gstDiffers(l.gstTyped, lineParts({ ...l, gstTyped: null }, included).gst, `Line ${i + 1}: GST`);
+      if (wrong) return wrong;
+    }
   }
   return '';
 }
@@ -42,7 +48,7 @@ export function linesProblem(lines: BillLineDraft[], included = false): string {
 /** The server takes the amount before GST; when the GST was included, its exact GST goes with it so the total matches the bill. */
 export const toPayload = (lines: BillLineDraft[], included = false) =>
   lines.map((l) => ({ item: l.item.trim(), group: l.group.trim() || 'Fixed Assets', amount: lineParts(l, included).base,
-    gst_rate: parseFloat(l.rate) || 0, ...(included ? { gst_amount: lineParts(l, included).gst } : {}) }));
+    gst_rate: parseFloat(l.rate) || 0, ...(included || (l.gstTyped != null && parseFloat(l.rate) > 0) ? { gst_amount: lineParts(l, included).gst } : {}) }));
 
 interface Props {
   lines: BillLineDraft[]; onChange: (l: BillLineDraft[]) => void; items: string[]; groups: string[];
@@ -60,7 +66,9 @@ const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigi
 
 /** The lines of a bill: item, Tally group, amount and GST rate, with GST included / extra and the state above, totals under. */
 export const BillLines: React.FC<Props> = ({ lines, onChange, items, groups, included, onIncluded, gstKind, onGstKind }) => {
-  const change = (i: number, patch: Partial<BillLineDraft>) => onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  // a new amount or rate: its GST is worked out again
+  const change = (i: number, patch: Partial<BillLineDraft>) => onChange(lines.map((l, j) => (j === i ? { ...l, ...('amount' in patch || 'rate' in patch ? { gstTyped: null } : {}), ...patch } : l)));
+  const forgetTyped = () => onChange(lines.map((l) => ({ ...l, gstTyped: null })));
   const set = (i: number, k: 'item' | 'group' | 'amount' | 'rate', v: string) => change(i, { [k]: v });
   const t = lineTotals(lines, included);
   return (
@@ -71,12 +79,12 @@ export const BillLines: React.FC<Props> = ({ lines, onChange, items, groups, inc
           <span className="text-2xs uppercase tracking-wider text-text-muted font-bold">GST is</span>
           <div className={segBox} role="radiogroup" aria-label="GST is">
             {([[false, 'Extra', 'GST is extra'], [true, 'Included', 'GST is included']] as [boolean, string, string][]).map(([v, text, full]) => (
-              <button key={text} type="button" role="radio" aria-label={full} aria-checked={included === v} onClick={() => onIncluded(v)} className={seg(included === v)}>{text}</button>))}
+              <button key={text} type="button" role="radio" aria-label={full} aria-checked={included === v} onClick={() => { forgetTyped(); onIncluded(v); }} className={seg(included === v)}>{text}</button>))}
           </div>
         </div>
         <div className={segBox} role="radiogroup" aria-label="GST type">
           {([['intra', 'Same state: CGST + SGST'], ['inter', 'Other state: IGST']] as [GstKind, string][]).map(([k, text]) => (
-            <button key={k} type="button" role="radio" aria-checked={gstKind === k} onClick={() => onGstKind(k)} className={seg(gstKind === k)}>{text}</button>))}
+            <button key={k} type="button" role="radio" aria-checked={gstKind === k} onClick={() => { forgetTyped(); onGstKind(k); }} className={seg(gstKind === k)}>{text}</button>))}
         </div>
       </div>
       <div className="overflow-x-auto">
@@ -84,7 +92,7 @@ export const BillLines: React.FC<Props> = ({ lines, onChange, items, groups, inc
           <thead className="text-2xs uppercase tracking-wider text-text-muted">
             <tr><th className={`text-left ${th}`}>Item / expense{star}</th><th className={`text-left ${th}`}>Tally group{star}</th>
               <th className={`text-right ${th}`}>{included ? 'Amount with GST' : 'Amount before GST'}{star}</th><th className={`text-left ${th}`}>GST</th>
-              <th className={`text-right ${th}`}>GST ₹</th><th /></tr>
+              <th className={`text-right ${th}`}>{gstKind === 'inter' ? 'IGST ₹' : 'CGST ₹ / SGST ₹'}</th><th /></tr>
           </thead>
           <tbody>
             {lines.map((l, i) => (
@@ -110,7 +118,11 @@ export const BillLines: React.FC<Props> = ({ lines, onChange, items, groups, inc
                       <option value={CUSTOM_RATE}>Other %...</option>
                     </select>)}
                 </td>
-                <td className="pr-1.5 py-1 text-right font-mono text-text-muted whitespace-nowrap">{inr(lineParts(l, included).gst)}</td>
+                <td className={`pr-1.5 py-1 ${gstKind === 'inter' ? 'w-24 min-w-[90px]' : 'w-44 min-w-[160px]'}`}>
+                  {(parseFloat(l.rate) || 0) > 0 && (parseFloat(l.amount) || 0) > 0
+                    ? <GstBoxes key={gstKind} compact label={`Line ${i + 1}`} kind={gstKind} gst={lineParts(l, included).gst} onType={(g) => onChange(lines.map((x, j) => (j === i ? { ...x, gstTyped: g } : x)))} />
+                    : <span className="block text-right text-text-muted">-</span>}
+                </td>
                 <td className="py-1 w-8">
                   <button type="button" onClick={() => onChange(lines.filter((_, j) => j !== i))} disabled={lines.length <= 2} aria-label={`Remove line ${i + 1}`}
                     className="p-1.5 rounded text-text-muted hover:text-error hover:bg-surface-raised disabled:opacity-30"><Trash2 className="w-3.5 h-3.5" /></button></td>

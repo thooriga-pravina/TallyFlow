@@ -124,7 +124,7 @@ def test_undo_deletes_the_voucher_carrying_the_rows_tallyflow_id(monkeypatch):
 
 
 def bill(ref, gst, party="Blue Star"):
-    return [DAY, party, ref, "Work", "Indirect Expenses", 100, 18, None, "CGST + SGST", None, None, None, None, None, None, gst]
+    return [DAY, party, ref, "Work", "Indirect Expenses", 100, 9, 9, None, None, None, None, None, None, None, gst]
 
 
 def test_the_bill_template_has_a_gst_number_column_that_is_checked(client, superadmin_headers, tally, TestingSessionLocal):

@@ -24,15 +24,21 @@ def xlsx(kind, rows, headings=None):
     """A filled template (rows = lists in template column order, without the worked-out columns)."""
     wb = load_workbook(io.BytesIO(tpl.build(kind)))
     ws = wb[tpl.SHEET[kind]]
+    # rows here are in the EARLIER template's order (GST rate % and type): such files must still be read
+    headings = headings or (old_headings(kind) if kind in tpl.OLD_COLS else None)
     if headings:
-        for i, h in enumerate(headings, start=1):
-            ws.cell(row=1, column=i, value=h)
+        for i in range(1, max(len(headings), ws.max_column) + 1):
+            ws.cell(row=1, column=i).value = headings[i - 1] if i <= len(headings) else None
     for r, row in enumerate(rows, start=2):
         for c, v in enumerate(row, start=1):
             ws.cell(row=r, column=c, value=v)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def old_headings(kind):
+    return [h for _k, h, _w, _t, _n in tpl.OLD_COLS[kind]]
 
 
 def bill(d, sup, ref, item, amt, rate=18, **kw):
@@ -128,7 +134,7 @@ def test_cells_are_read_kindly():
 
 
 def test_a_changed_or_wrong_file_is_refused(client, superadmin_headers, tally):
-    heads = tpl.headings("bill")
+    heads = old_headings("bill")
     heads[1], heads[2] = heads[2], heads[1]
     r = upload(client, superadmin_headers, "bill", [bill(date(2026, 12, 1), "Blue Star", "B-1", "Rent", 100)], headings=heads)
     assert r.status_code == 422 and "Column B should be 'Supplier name'" in r.json()["detail"]
@@ -213,7 +219,7 @@ def test_post_in_date_order_through_add_bill_and_never_twice(client, superadmin_
     assert len(tally["bill_calls"]) == 2                                                   # nothing posted twice
     wb = load_workbook(io.BytesIO(client.get(f"/api/imports/{rep['id']}/result", headers=superadmin_headers).content))
     vals = [r for r in wb["Result"].iter_rows(values_only=True) if r and isinstance(r[0], int)]
-    assert {r[3]: r[8] for r in vals if r[3]} == {"RST/9": "Posted", "X-1": "Not posted: new", "B-2": "Posted", "B-3": "Skipped (unticked)"}
+    assert {r[3]: r[9] for r in vals if r[3]} == {"RST/9": "Posted", "X-1": "Not posted: new", "B-2": "Posted", "B-3": "Skipped (unticked)"}
 
 
 def test_a_failed_bill_does_not_stop_the_others_and_can_be_tried_again(client, superadmin_headers, tally):
@@ -502,7 +508,7 @@ def test_a_date_before_the_books_begin_is_flagged_before_anything_is_posted(clie
 
 
 def test_the_invoice_file_has_a_tally_group_and_an_older_file_without_it_is_still_read():
-    heads = tpl.headings("invoice")
+    heads = old_headings("invoice")
     assert heads[-2:] == ["Tally group (new sales ledger)", "Customer GST number"]
     row = inv(date(2026, 12, 2), "Asha Stores", None, "Sales", 100)
     wb = load_workbook(io.BytesIO(xlsx("invoice", [row])))
@@ -569,7 +575,7 @@ def test_edit_to_duplicate_bill_no_in_same_batch_and_skip_restore_and_repeated_l
 
     wb = load_workbook(io.BytesIO(client.get(f"/api/imports/{rep['id']}/result", headers=superadmin_headers).content))
     vals = [r for r in wb["Result"].iter_rows(values_only=True) if r and isinstance(r[0], int)]
-    assert any(r[0] == 2 and r[8] == "Skipped" for r in vals)
+    assert any(r[0] == 2 and r[9] == "Skipped" for r in vals)
 
     restored = client.patch(
         f"/api/imports/{rep['id']}/docs/{d['OLD-1']['id']}",

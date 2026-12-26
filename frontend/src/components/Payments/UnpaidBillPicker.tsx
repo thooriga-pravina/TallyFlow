@@ -2,6 +2,23 @@ import React, { useState } from 'react';
 import { BillItem } from '../../types';
 import { formatINR, formatDisplayDate } from '../../utils/formatters';
 
+/** Why the amount is less than the invoice: TDS was deducted when the bill was entered, so the payment deducts nothing. */
+export const TdsNote: React.FC<{ bill: BillItem }> = ({ bill }) => {
+  const tds = bill.tds_amount ?? 0;
+  if (!(tds > 0)) return null;
+  const gross = bill.gross_amount ?? 0;
+  const net = bill.original_amount || bill.amount;
+  const deducted = Math.abs(gross - tds - net) < 0.01;   // false when the company pays the TDS on top (gross-up)
+  return (
+    <p className="text-2xs text-text-muted" data-testid="tds-note">
+      {deducted
+        ? <>Bill {formatINR(gross)} − <b className="text-text">TDS {formatINR(tds)} already deducted</b>{bill.tds_section ? ` (${bill.tds_section})` : ''} = {formatINR(net)}</>
+        : <><b className="text-text">TDS {formatINR(tds)} already entered on the bill</b>{bill.tds_section ? ` (${bill.tds_section})` : ''}</>}
+      . No TDS on this payment.
+    </p>
+  );
+};
+
 /** One supplier's unpaid bills with tick boxes: tick one to pay it, tick several to pay them by one payment.
  * The list scrolls, so the page does not grow with the number of bills. */
 export const UnpaidBillPicker: React.FC<{
@@ -31,7 +48,8 @@ export const UnpaidBillPicker: React.FC<{
         {shown.map((b) => {
           const on = b.ref in picks;
           return (
-            <div key={b.ref} className={`flex items-center gap-2 px-3 py-1.5 text-xs border-b border-border/50 ${on ? 'bg-primary/10' : ''}`}>
+            <div key={b.ref} className={`px-3 py-1.5 border-b border-border/50 ${on ? 'bg-primary/10' : ''}`}>
+            <div className="flex items-center gap-2 text-xs">
               <label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
                 <input type="checkbox" checked={on} onChange={() => onToggle(b)} />
                 <span className="font-mono font-bold text-text">#{b.ref}</span>
@@ -42,6 +60,8 @@ export const UnpaidBillPicker: React.FC<{
               <input type="number" step="0.01" min="0.01" max={b.amount} disabled={!on} value={on ? picks[b.ref] : ''}
                 onChange={(e) => onAmount(b.ref, e.target.value)} placeholder="pay" aria-label={`Amount to pay on bill ${b.ref}`}
                 className="w-28 bg-background border border-border text-text text-xs font-mono text-right rounded px-2 py-1 disabled:opacity-40 focus:outline-none focus:border-primary" />
+            </div>
+            <TdsNote bill={b} />
             </div>
           );
         })}

@@ -240,9 +240,12 @@ def get_unpaid_bills(
         # Bills entered directly in Tally have no entry time: show none rather than an invented one.
 
         te = tds_map.get((b_comp.strip().lower(), b_ref.lower(), str(b.get("vendor", "")).strip().lower()))
+        # A bill entered directly in Tally is not in TallyFlow's TDS register: take the TDS from its voucher
+        tally_tds = 0.0 if te else float(b.get("tally_tds") or 0)
         items.append(
             BillItem(
-                gross_amount=te.gross_amount if te else None, tds_amount=te.tds_amount if te else None,
+                gross_amount=te.gross_amount if te else (round(orig + tally_tds, 2) if tally_tds else None),
+                tds_amount=te.tds_amount if te else (tally_tds or None),
                 tds_section=te.section_label if te else None, tds_outcome=te.outcome if te else None,
                 gst_amount=te.gst_amount if te else None,
                 company=b_comp,

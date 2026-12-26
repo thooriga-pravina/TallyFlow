@@ -39,7 +39,7 @@ import { focusSibling } from '../keyboard/keyboard';
 import { CompanyOptions } from '../components/Common/CompanyOptions';
 import { DirectEntryForm, NoBillTick } from '../components/Entry/DirectEntryForm';
 import { PageHeader } from '../components/Common/PageHeader';
-import { UnpaidBillPicker } from '../components/Payments/UnpaidBillPicker';
+import { UnpaidBillPicker, TdsNote } from '../components/Payments/UnpaidBillPicker';
 import { GroupTag, groupFor } from '../components/Common/GroupTag';
 
 const PAYMENT_MODES = ['Cash', 'UPI', 'Bank Cheque', 'Net Banking (NEFT)'] as const;
@@ -460,7 +460,7 @@ export const PayBillPage: React.FC = () => {
         bank_account: paymentMode !== 'Cash' ? bankAccount : undefined,
         instrument_ref: paymentMode !== 'Cash' ? instrumentRef.trim() : undefined,
         instrument_date: paymentMode === 'Bank Cheque' ? chequeDate : undefined,
-      });
+      }, { timeout: 180000 });   // a big Tally can take long to save: giving up early would call a saved payment "failed"
     },
     onSuccess: (res) => {
       const data = res.data;
@@ -905,6 +905,7 @@ export const PayBillPage: React.FC = () => {
               {!showPicker && !!vendor.trim() && isCompanyBillsLoading && (
                 <p className="text-2xs text-text-muted" role="status">Reading unpaid bills from Tally…</p>
               )}
+              {!showPicker && matchedBill && <TdsNote bill={matchedBill} />}
               {showPicker && (
                 <UnpaidBillPicker key={`${selectedCompany}|${vendor}`} bills={supplierBills} picks={ticked} onToggle={toggleBill} onAmount={changePickAmount} />
               )}

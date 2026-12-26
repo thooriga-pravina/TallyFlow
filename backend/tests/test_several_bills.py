@@ -53,3 +53,11 @@ def test_statements_give_each_bill_only_its_share():
     items, left = match_bills_and_payments(bills, [paid])
     assert [(i.paid_amount, i.balance_amount, i.status) for i in items] == [(300, 700, "PARTIALLY_PAID"), (500, 0, "SETTLED")]
     assert not left
+
+
+def test_an_unpaid_bill_carries_the_tds_of_its_tally_voucher():
+    from backend.app.services import unpaid_bills
+    bill = {"voucher_no": "1", "ref": "T-1", "date": "20261101", "bill_amount": 45000, "narration": "",
+            "ledger_amounts": [["Blue Star", 45000.0], ["TDS on Professional Fees", 5000.0], ["Fees", -50000.0]]}
+    rows = unpaid_bills.from_transactions("Co", {"Blue Star": [bill]}, groups={})
+    assert rows[0]["amount"] == 45000 and rows[0]["tally_tds"] == 5000

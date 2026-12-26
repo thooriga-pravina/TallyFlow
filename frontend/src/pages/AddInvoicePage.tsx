@@ -17,6 +17,7 @@ import { TypeOrPick } from '../components/Common/TypeOrPick';
 import { AttachmentPicker } from '../components/Attachments/AttachmentPicker';
 import { uploadFiles, useRefreshAttachments } from '../components/Attachments/attachments';
 import { PartyGstin } from '../components/Gst/PartyGstin';
+import { GstBoxes, gstDiffers } from '../components/Gst/GstBoxes';
 import { cleanGstin, gstinOf, gstinProblem } from '../utils/gstin';
 
 interface Setup {
@@ -27,7 +28,7 @@ interface Setup {
 }
 
 /** One line of the invoice. rate: '' = no GST, a preset ('18'), or 'custom' with customRate. */
-interface Line { id: number; ledger: string; group: string; description: string; amount: string; rate: string; customRate: string }
+interface Line { id: number; ledger: string; group: string; description: string; amount: string; rate: string; customRate: string; gstTyped?: number | null }
 const MAX_LINES = 50;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 let lineSeq = 1;
@@ -77,7 +78,10 @@ export const AddInvoicePage: React.FC = () => {
   const refreshAttachments = useRefreshAttachments();
   const [tried, setTried] = useState(false);
   const [done, setDone] = useState<null | { no: string; customer: string; total: number; vch: string | null; created: string[]; queued: boolean }>(null);
-  const setLine = (id: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  // a new amount or rate: its GST is worked out again
+  const setLine = (id: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id
+    ? { ...l, ...('amount' in patch || 'rate' in patch || 'customRate' in patch ? { gstTyped: null } : {}), ...patch } : l)));
+  const forgetTyped = () => setLines((ls) => ls.map((l) => ({ ...l, gstTyped: null })));
   const lastLedger = () => remembered(`tf_invoice_ledger|${company}`) || usualSalesLedger(s?.income_ledgers || []);
 
   const setup = useQuery<Setup>({
@@ -116,7 +120,9 @@ export const AddInvoicePage: React.FC = () => {
         setCreditDays(d.credit_days != null ? String(d.credit_days) : '');
         setKind(d.gst_kind === 'inter' ? 'inter' : 'intra');
         if (d.customer_group) setGroup(d.customer_group);
-        const anyGstIncluded = (d.lines || []).some((l: any) => l.gst_amount != null);
+        const given = (d.lines || []).filter((l: any) => l.gst_amount != null && Number(l.gst_rate) > 0);
+        const anyGstIncluded = given.length > 0 && given.every((l: any) =>
+          Math.abs(r2((Number(l.amount) + Number(l.gst_amount)) * 100 / (100 + Number(l.gst_rate))) - Number(l.amount)) < 0.005);
         setIncluded(anyGstIncluded);
         setLines((d.lines || []).map((l: any) => {
           const r = Number(l.gst_rate) || 0;
@@ -127,6 +133,7 @@ export const AddInvoicePage: React.FC = () => {
             group: l.group || 'Sales Accounts',
             description: l.description || '',
             amount: String(amt),
+            gstTyped: !anyGstIncluded && l.gst_amount != null ? Number(l.gst_amount) : null,
             rate: r ? (preset ? String(r) : 'custom') : '',
             customRate: r && !preset ? String(r) : '',
           };
@@ -169,9 +176,14 @@ export const AddInvoicePage: React.FC = () => {
     const typed = r2(parseFloat(l.amount) || 0);
     const rate = lineRate(l);
     const base = included && rate > 0 ? r2(typed * 100 / (100 + rate)) : typed;
-    const gst = rate <= 0 ? 0 : included ? r2(typed - base) : kind === 'inter' ? r2(base * rate / 100) : r2(2 * r2(base * rate / 200));
-    const cgst = included ? r2(gst / 2) : r2(base * rate / 200);
-    return { base, rate, gst, cgst, sgst: included ? r2(gst - cgst) : cgst };
+    const worked = rate <= 0 ? 0 : included ? r2(typed - base) : kind === 'inter' ? r2(base * rate / 100) : r2(2 * r2(base * rate / 200));
+    const own = rate > 0 ? l.gstTyped ?? null : null;          // CGST + SGST / IGST typed as on the invoice
+    if (own !== null) {
+      const half = r2(own / 2);
+      return { base: included ? r2(typed - own) : typed, rate, gst: own, worked, cgst: half, sgst: r2(own - half) };
+    }
+    const cgst = included ? r2(worked / 2) : r2(base * rate / 200);
+    return { base, rate, gst: worked, worked, cgst, sgst: included ? r2(worked - cgst) : cgst };
   });
   const anyGst = figures.some((f) => f.rate > 0);
   const taxable = r2(figures.reduce((a, f) => a + f.base, 0));
@@ -198,9 +210,13 @@ export const AddInvoicePage: React.FC = () => {
         const r = parseFloat(l.customRate);
         if (!(r > 0 && r <= 100)) p.push(`Type a GST rate between 0 and 100 %${n}.`);
       }
+      if (l.gstTyped != null && figures[i].rate > 0) {
+        const wrong = gstDiffers(figures[i].gst, figures[i].worked, `GST${n}`);
+        if (wrong) p.push(wrong);
+      }
     });
     return p;
-  }, [customer, isNew, finalGroup, ownNo, invoiceNo, lines, editMode, s, newGstin]);
+  }, [customer, isNew, finalGroup, ownNo, invoiceNo, lines, editMode, s, newGstin, included, kind]);
 
   const figuresOf = (l: Line) => figures[lines.indexOf(l)];
   const save = useMutation({
@@ -208,17 +224,17 @@ export const AddInvoicePage: React.FC = () => {
       const body = {
         invoice_date: date, gst_kind: kind,
         lines: lines.map((l) => ({ ledger: l.ledger.trim(), group: l.group.trim() || 'Sales Accounts', group_parent: ledgerIsNew(l.ledger) && isNewGroup(l.group) ? 'Sales Accounts' : '', description: l.description.trim(),
-          amount: figuresOf(l).base, gst_rate: lineRate(l), ...(included && lineRate(l) > 0 ? { gst_amount: figuresOf(l).gst } : {}) })),
+          amount: figuresOf(l).base, gst_rate: lineRate(l), ...((included || l.gstTyped != null) && lineRate(l) > 0 ? { gst_amount: figuresOf(l).gst } : {}) })),
         credit_days: creditDays.trim() === '' ? null : days,
       };
-      if (editRef) return (await api.put('/customers/invoices', { ...body, company, customer: existing || customer, original_ref: editRef })).data;
+      if (editRef) return (await api.put('/customers/invoices', { ...body, company, customer: existing || customer, original_ref: editRef }, { timeout: 180000 })).data;
       if (pendingId) return (await api.put(`/pending/${pendingId}`, body)).data;
       const key = company + '|' + files.map((f) => f.name + f.size).join(',');
       if (files.length && uploaded.current?.key !== key) uploaded.current = { key, ids: await uploadFiles(company, files) };
       return (await api.post('/customers/invoices', {
         ...body, attachment_ids: files.length ? uploaded.current?.ids ?? [] : [], company, customer: existing || customer, customer_group: finalGroup || 'Sundry Debtors', invoice_no: ownNo ? invoiceNo.trim() : '',
         ...(existing || !cleanGstin(newGstin) ? {} : { party_gstin: cleanGstin(newGstin) }),
-      })).data;
+      }, { timeout: 180000 })).data;   // a big Tally can take long to save
     },
     onSuccess: (r) => {
       if (editMode) {
@@ -397,12 +413,12 @@ export const AddInvoicePage: React.FC = () => {
                 <span className="text-2xs uppercase tracking-wider text-text-muted font-bold">GST is</span>
                 <div className={segBox} role="radiogroup" aria-label="GST is">
                   {([[false, 'Extra', 'GST is extra'], [true, 'Included', 'GST is included']] as [boolean, string, string][]).map(([v, text, full]) => (
-                    <button key={text} type="button" role="radio" aria-label={full} aria-checked={included === v} onClick={() => setIncluded(v)} className={seg(included === v)}>{text}</button>))}
+                    <button key={text} type="button" role="radio" aria-label={full} aria-checked={included === v} onClick={() => { forgetTyped(); setIncluded(v); }} className={seg(included === v)}>{text}</button>))}
                 </div>
               </div>
               <div className={segBox} role="radiogroup" aria-label="Customer state">
                 {([['intra', 'Same state: CGST + SGST'], ['inter', 'Other state: IGST']] as const).map(([k, t]) => (
-                  <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)} className={seg(kind === k)}>{t}</button>))}
+                  <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => { forgetTyped(); setKind(k); }} className={seg(kind === k)}>{t}</button>))}
               </div>
             </div>
             <div>
@@ -458,6 +474,9 @@ export const AddInvoicePage: React.FC = () => {
                         </div>
                       )}
                     </div>
+                    {figures[i].rate > 0 && (parseFloat(l.amount) || 0) > 0 && (
+                      <div className="mt-2 max-w-xs"><GstBoxes key={kind} label={lines.length > 1 ? `Line ${i + 1}` : ''} kind={kind} gst={figures[i].gst} onType={(g) => setLine(l.id, { gstTyped: g })} /></div>
+                    )}
                     {figures[i].gst > 0 && <p className="text-xs text-text-muted mt-1.5">GST {figures[i].rate}%: {formatINR(figures[i].gst)} · {included ? `Before GST ${formatINR(figures[i].base)}` : `Line total ${formatINR(r2(figures[i].base + figures[i].gst))}`}</p>}
                   </div>
                 );

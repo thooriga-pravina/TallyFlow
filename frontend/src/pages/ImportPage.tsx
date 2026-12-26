@@ -13,11 +13,13 @@ import { ConfirmDeleteModal } from '../components/Customers/ConfirmDeleteModal';
 import { downloadError, downloadFile } from '../utils/download';
 import { apiError } from '../utils/customerChanges';
 import { formatINR } from '../utils/formatters';
+import { usualRate } from '../utils/gst';
+import { ImportGstCells } from '../components/Gst/ImportGstCells';
 
 type Kind = 'bill' | 'invoice' | 'payment' | 'receipt';
 const KINDS: Kind[] = ['bill', 'invoice', 'payment', 'receipt'];
 type Label = 'ready' | 'check' | 'new' | 'problem';
-export interface ImportLine { row?: number; amount: number | null; gst_rate: number; gst_amount?: number | null; item?: string; group?: string; ledger?: string; description?: string }
+export interface ImportLine { row?: number; amount: number | null; gst_rate: number; gst_amount?: number | null; gst_error?: string; gst_file?: Record<string, number | null>; item?: string; group?: string; ledger?: string; description?: string }
 export interface ImportDocData {
   date: string | null; party: string; ref: string; gst_kind: 'intra' | 'inter' | null; credit_days: number | null; lines: ImportLine[];
   tds?: { mode: string | null; section: string; rate: number | null; reason: string }; customer_group?: string; gstin?: string;
@@ -336,7 +338,7 @@ export const ImportPage: React.FC = () => {
                         {d.data.mode && <div className="text-2xs text-text-muted">{d.data.mode}{d.data.mode !== 'Cash' && d.data.bank_account ? ` · ${d.data.bank_account}` : ''}</div>}</td>
                       <td className="px-3 py-2 font-mono text-xs">{d.result.ref || d.data.ref || <span className="text-text-muted">{kind === 'receipt' ? 'on account' : kind === 'payment' ? '-' : 'next number'}</span>}</td>
                       <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{p ? formatINR(p.total) : '-'}
-                        {p?.gst ? <div className="text-2xs text-text-muted">GST {formatINR(p.gst)}</div> : null}
+                        {p?.gst ? <div className="text-2xs text-text-muted">{d.data.gst_kind === 'inter' ? 'IGST' : 'CGST + SGST'} {formatINR(p.gst)}</div> : null}
                         {p?.tds_text ? <div className="text-2xs text-text-muted">{p.tds_text}</div> : null}</td>
                       <td className="px-3 py-2 min-w-[260px]">
                         {d.status === 'waiting' ? <span className={`inline-block px-2 py-0.5 rounded-full border text-2xs font-bold ${LABEL[d.label].cls}`}>{LABEL[d.label].text}</span>
@@ -397,6 +399,11 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
   const banks = masters.data?.bank_ledgers || [];
   const setLine = (i: number, k: keyof ImportLine, v: unknown) => setD((x) => ({ ...x, lines: x.lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)) }));
   const num = (v: string) => (v.trim() === '' ? null : Number(v));
+  const lineGst = (l: ImportLine) => l.gst_amount ?? Math.round((l.amount || 0) * (l.gst_rate || 0)) / 100;
+  // the amount changed: its GST is worked out again from the rate
+  const setAmount = (i: number, v: number | null) => setD((x) => ({ ...x, lines: x.lines.map((l, j) => (j === i ? { ...l, amount: v, gst_amount: null } : l)) }));
+  const setGst = (i: number, kind: 'intra' | 'inter', gst: number | null) => setD((x) => ({ ...x, gst_kind: kind,
+    lines: x.lines.map((l, j) => (j === i ? { ...l, gst_amount: gst, gst_rate: usualRate(l.amount || 0, gst || 0), gst_error: undefined, gst_file: undefined } : l)) }));
   const save = (e: React.FormEvent) => {
     e.preventDefault();
     if (isMoney(kind)) {
@@ -411,7 +418,7 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
   };
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label={`Edit ${WORD[kind]}`}>
-      <form onSubmit={save} className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-surface border border-border rounded-xl shadow-xl">
+      <form onSubmit={save} className="w-full max-w-4xl max-h-[90vh] overflow-y-auto bg-surface border border-border rounded-xl shadow-xl">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border">
           <h3 className="font-bold text-sm text-text">Edit {WORD[kind]} (rows {doc.rows.join(', ')})</h3>
           <button type="button" onClick={onClose} className="p-1 text-text-muted hover:text-text" aria-label="Close"><X className="w-4 h-4" /></button>
@@ -439,9 +446,6 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
               {kind === 'receipt' && ([['tds_amount', 'TDS deducted'], ['writeoff_amount', 'Written off'], ['roundoff_amount', 'Rounded off']] as const).map(([k, t]) => (
                 <label key={k}><span className={lbl}>{t}</span><input type="number" step="0.01" aria-label={t} value={d[k] ?? ''} onChange={(e) => setD({ ...d, [k]: num(e.target.value) })} className={input} /></label>))}
             </>) : (<>
-            <label><span className={lbl}>GST type</span>
-              <select aria-label="GST type" value={d.gst_kind || ''} onChange={(e) => setD({ ...d, gst_kind: (e.target.value || null) as ImportDocData['gst_kind'] })} className={input}>
-                <option value="">CGST + SGST (default)</option><option value="intra">CGST + SGST</option><option value="inter">IGST</option></select></label>
             <label><span className={lbl}>Credit days</span><input type="number" min={0} max={365} aria-label="Credit days" value={d.credit_days ?? ''} onChange={(e) => setD({ ...d, credit_days: num(e.target.value) })} className={input} /></label>
             <label><span className={lbl}>GST number</span><input aria-label="GST number" value={d.gstin || ''} maxLength={15} onChange={(e) => setD({ ...d, gstin: e.target.value.toUpperCase() })} className={`${input} font-mono`} /></label>
             {kind === 'invoice' && <label className="sm:col-span-2"><span className={lbl}>New customer group</span>
@@ -450,16 +454,18 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
           </div>
           {!isMoney(kind) && (
           <div>
-            <div className={lbl}>Lines</div>
-            <table className="w-full text-xs"><tbody>
+            <div className={lbl}>Lines: item, amount before GST, and either CGST + SGST or IGST</div>
+            <table className="w-full text-xs">
+              <thead className="text-2xs uppercase text-text-muted"><tr><th /><th /><th className="text-right pr-2">Amount</th><th className="text-right pr-2">CGST ₹</th><th className="text-right pr-2">SGST ₹</th><th className="text-right pr-2">IGST ₹</th><th /></tr></thead>
+              <tbody>
               {d.lines.map((l, i) => (
                 <tr key={i}>
                   <td className="pr-2 py-1"><input aria-label={`Line ${i + 1} ${kind === 'bill' ? 'item' : 'sales ledger'}`} value={(kind === 'bill' ? l.item : l.ledger) || ''}
                     onChange={(e) => setLine(i, kind === 'bill' ? 'item' : 'ledger', e.target.value)} className={input} placeholder={kind === 'bill' ? 'Item' : 'Sales ledger'} /></td>
                   <td className="pr-2 py-1"><input aria-label={`Line ${i + 1} ${kind === 'bill' ? 'group' : 'description'}`} value={(kind === 'bill' ? l.group : l.description) || ''}
                     onChange={(e) => setLine(i, kind === 'bill' ? 'group' : 'description', e.target.value)} className={input} placeholder={kind === 'bill' ? 'Tally group' : 'Description'} /></td>
-                  <td className="pr-2 py-1 w-32"><input type="number" step="0.01" aria-label={`Line ${i + 1} amount`} value={l.amount ?? ''} onChange={(e) => setLine(i, 'amount', num(e.target.value))} className={`${input} text-right font-mono`} placeholder="Before GST" /></td>
-                  <td className="pr-2 py-1 w-24"><input type="number" step="0.01" aria-label={`Line ${i + 1} GST %`} value={l.gst_rate ?? 0} onChange={(e) => setLine(i, 'gst_rate', num(e.target.value) ?? 0)} className={`${input} text-right`} /></td>
+                  <td className="pr-2 py-1 w-32"><input type="number" step="0.01" aria-label={`Line ${i + 1} amount`} value={l.amount ?? ''} onChange={(e) => setAmount(i, num(e.target.value))} className={`${input} text-right font-mono`} placeholder="Before GST" /></td>
+                  <ImportGstCells line={i + 1} kind={d.gst_kind || 'intra'} gst={lineGst(l)} asTyped={l.gst_file} onType={(k, g) => setGst(i, k, g)} />
                   <td className="py-1 w-8">{d.lines.length > 1 && <button type="button" aria-label={`Remove line ${i + 1}`} onClick={() => setD({ ...d, lines: d.lines.filter((_, j) => j !== i) })} className="p-1.5 text-text-muted hover:text-error"><X className="w-3.5 h-3.5" /></button>}</td>
                 </tr>))}
             </tbody></table>

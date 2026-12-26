@@ -34,6 +34,7 @@ import { useTdsSettings } from '../components/Tds/useTds';
 import { CompanyOptions } from '../components/Common/CompanyOptions';
 import { PageHeader } from '../components/Common/PageHeader';
 import { splitGst } from '../utils/gst';
+import { GstBoxes, gstDiffers } from '../components/Gst/GstBoxes';
 import { TypeOrPick } from '../components/Common/TypeOrPick';
 import { PartyGstin } from '../components/Gst/PartyGstin';
 import { cleanGstin, gstinOf, gstinProblem } from '../utils/gstin';
@@ -241,15 +242,21 @@ export const AddBillPage: React.FC = () => {
   const money2 = (n: number) => Math.round(n * 100) / 100;
   const typedNum = parseFloat(amountTyped) || 0;
   const extraOn = gstExtra && gstPct > 0 && typedNum > 0;
+  // CGST / SGST / IGST typed as printed on the bill (the line's GST); null: worked out from the %
+  const [gstOver, setGstOver] = useState<number | null>(null);
+  useEffect(() => { setGstOver(null); }, [gstRate, gstCustom, gstKind, gstExtra, amountTyped]);
+  const autoGst = gstPct > 0 && typedNum > 0
+    ? (extraOn ? money2(money2(typedNum * (1 + gstPct / 100)) - typedNum) : money2((typedNum * gstPct) / (100 + gstPct))) : 0;
+  const singleGst = gstPct > 0 && typedNum > 0 ? gstOver ?? autoGst : 0;
   // A bill of several items / GST rates: the total and the GST come from its lines
   const [multi, setMulti] = useState(false);
   const [lines, setLines] = useState<BillLineDraft[]>([emptyLine(), emptyLine()]);
   const [linesIncluded, setLinesIncluded] = useState(false);   // the line amounts hold the GST
   const lt = lineTotals(lines, linesIncluded);
-  const singleAmount = extraOn ? String(money2(typedNum * (1 + gstPct / 100))) : amountTyped;
+  const singleAmount = extraOn ? String(money2(typedNum + singleGst)) : amountTyped;
   const amount = multi ? (lt.total > 0 ? String(lt.total) : '') : singleAmount;   // the bill total that is posted
   const gst = multi ? (lt.gst > 0 ? String(lt.gst) : '')
-    : gstPct > 0 && typedNum > 0 ? String(extraOn ? money2(parseFloat(amount) - typedNum) : money2((typedNum * gstPct) / (100 + gstPct))) : '';
+    : gstPct > 0 && typedNum > 0 ? String(singleGst) : '';
   const [tdsState, setTdsState] = useState<TdsPanelState>({ ready: false, choice: null, decision: null });
   const [tdsPanelKey, setTdsPanelKey] = useState(0);
 
@@ -393,7 +400,7 @@ export const AddBillPage: React.FC = () => {
         gst_amount: parseFloat(gst) || 0,
         ...((parseFloat(gst) || 0) > 0 ? { gst_kind: gstKind } : {}),
         ...(tdsOn ? { tds: tdsState.choice } : {}),
-      });
+      }, { timeout: 180000 });   // a big Tally can take long to save: giving up early would call a saved bill "failed"
     },
     onSuccess: (res) => {
       const queued = !!res.data?.queued;
@@ -520,6 +527,10 @@ export const AddBillPage: React.FC = () => {
         error('GST (%)', 'Type a custom GST rate between 0 and 100%, or pick No GST.');
         return;
       }
+    }
+    if (!multi && gstOver !== null && gstDiffers(gstOver, autoGst)) {
+      error('GST', gstDiffers(gstOver, autoGst));
+      return;
     }
     const g = parseFloat(gst) || 0;
     if (g < 0 || g >= numAmt) {
@@ -831,6 +842,9 @@ export const AddBillPage: React.FC = () => {
                             className={`flex-1 min-w-0 px-2 py-1.5 text-center leading-tight ${gstKind === k ? 'bg-primary text-white' : 'text-text-muted hover:text-text hover:bg-surface-raised'}`}>{text}</button>
                         ))}
                       </div>
+                    )}
+                    {gstPct > 0 && typedNum > 0 && (
+                      <div className="mt-2"><GstBoxes key={gstKind} kind={gstKind} gst={singleGst} onType={setGstOver} /></div>
                     )}
                     <span className="text-2xs text-text-muted mt-1 block" data-testid="gst-help">
                       {!gst ? (tdsOn ? 'Pick the rate if the bill shows GST. TDS is worked out before GST.' : 'Pick the rate if the bill shows GST.')

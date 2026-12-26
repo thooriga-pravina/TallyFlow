@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from backend.app.models import AppSetting, GstPayment, ImportBatch, ImportDoc, PendingEntry, TdsDeposit, TdsSection, User
 from backend.app.services import import_money as money_import
 from backend.app.services import gstin as gstin_check
+from backend.app.services import bill_gst
 from backend.app.services import import_templates as tpl
 from backend.app.services import tally_gateway
 
@@ -122,6 +123,39 @@ def _gst_kind(v: Any) -> Tuple[Optional[str], str]:
     return None, f"GST type '{v}' is not CGST + SGST or IGST"
 
 
+def usual_rate(base: float, gst: float) -> float:
+    """The GST rate behind an amount: the usual rate it fits (within a rupee of rounding), else the exact one."""
+    if not (base and base > 0 and gst > 0):
+        return 0.0
+    diff, rate = min((abs(base * r / 100 - gst), r) for r in (0.25, 3, 5, 12, 18, 28, 40))
+    return float(rate) if diff <= 1 and diff <= gst * 0.05 + 0.01 else round(gst * 100 / base, 4)
+
+
+def _gst_amounts(r: Dict[str, Any]) -> Tuple[Optional[str], float, List[str]]:
+    """CGST / SGST / IGST of one row -> (intra / inter / None, the GST, what is wrong)."""
+    got: Dict[str, float] = {}
+    wrong: List[str] = []
+    for k in ("cgst", "sgst", "igst"):
+        v, why = parse_amount(r.get(k))
+        if why:
+            wrong.append(f"{k.upper()}: {why}")
+        elif v is not None and v < 0:
+            wrong.append(f"{k.upper()} cannot be less than 0")
+        got[k] = v or 0.0
+    c, s, i = got["cgst"], got["sgst"], got["igst"]
+    if i and (c or s):
+        wrong.append("fill CGST and SGST, or IGST only, not all three")
+    elif c and not s:
+        wrong.append("SGST is missing (CGST needs SGST)")
+    elif s and not c:
+        wrong.append("CGST is missing (SGST needs CGST)")
+    elif c and abs(c - s) > 0.011:
+        wrong.append(f"CGST ({c:g}) and SGST ({s:g}) must be the same")
+    if wrong:
+        return None, 0.0, wrong
+    return ("inter", i, []) if i else (("intra", round(c + s, 2), []) if c else (None, 0.0, []))
+
+
 def _tds_mode(v: Any) -> Tuple[Optional[str], str]:
     t = _key(v)
     if not t:
@@ -150,6 +184,9 @@ def read_rows(content: bytes, kind: str) -> List[Dict[str, Any]]:
     cols = tpl.COLS[kind]
     rows_iter = ws.iter_rows(values_only=True)
     head = list(next(rows_iter, ()) or ())
+    old = tpl.OLD_COLS.get(kind)
+    if old and any(_norm(h).rstrip("*").strip().lower() == "gst rate %" for h in head):
+        cols = old                                   # filled in the earlier template
     for i, (_k, h, _w, t, _n) in enumerate(cols):
         got = _norm(head[i] if i < len(head) else "").rstrip("*").strip()
         if t != "calc" and got.lower() != h.lower() and not (_k in tpl.ADDED_LATER and not got):
@@ -217,6 +254,7 @@ def _doc_data(kind: str, d: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {"date": iso, "party": _norm(raw.get("party")), "ref": _norm(raw.get("ref")), "gst_kind": kindv,
                            "gst_kind_given": bool(_norm(raw.get("gst_kind"))), "credit_days": days, "lines": [],
                            "read_notes": notes, "date_doubt": doubt, "gstin": "".join(_norm(raw.get("gstin")).split()).upper()}
+    kinds: set = set()
     for r in d["lines_raw"]:
         amt, why_a = parse_amount(r.get("amount"))
         rate, why_r = parse_amount(r.get("gst_rate"))
@@ -232,7 +270,21 @@ def _doc_data(kind: str, d: Dict[str, Any]) -> Dict[str, Any]:
         else:
             line.update(ledger=_norm(r.get("ledger")), description=_norm(r.get("description"))[:200],
                         group=_norm(r.get("ledger_group")) or "Sales Accounts")
+        if "cgst" in r:                              # the three GST amount columns
+            line_kind, gst, wrong = _gst_amounts(r)
+            line.update(gst_rate=usual_rate(amt or 0, gst), gst_amount=gst if gst else None)
+            if wrong:
+                line["gst_error"] = "; ".join(wrong)   # stays until the GST of this line is corrected
+                line["gst_file"] = {k.upper(): parse_amount(r.get(k))[0] for k in ("cgst", "sgst", "igst")}   # so Edit shows them
+            if line_kind:
+                kinds.add(line_kind)
         out["lines"].append(line)
+    if kinds:
+        out["gst_kind"], out["gst_kind_given"] = (next(iter(kinds)), True) if len(kinds) == 1 else (None, True)
+        if len(kinds) > 1:
+            out["gst_mixed"] = True
+    elif d["lines_raw"] and "cgst" in d["lines_raw"][0]:
+        out["gst_kind"] = "intra"                    # no GST at all
     if kind == "bill":
         mode, why = _tds_mode(raw.get("tds"))
         if why:
@@ -275,9 +327,17 @@ def _money_data(kind: str, r: Dict[str, Any]) -> Dict[str, Any]:
 # ----------------------------------------------------------------------------- checking
 
 def _line_gst(kind: str, ln: Dict[str, Any]) -> float:
-    if kind == "bill" and ln.get("gst_amount") is not None:
+    if ln.get("gst_amount") is not None:
         return round(float(ln["gst_amount"]), 2)
     return round(float(ln.get("amount") or 0) * float(ln.get("gst_rate") or 0) / 100, 2)
+
+
+def _gst_columns(kind: Optional[str], gst: float) -> Tuple[float, float, float]:
+    """CGST, SGST, IGST of one line, for the result file."""
+    if kind == "inter":
+        return 0.0, 0.0, gst
+    c, s = bill_gst.split_paise(gst)
+    return c, s, 0.0
 
 
 def totals(kind: str, data: Dict[str, Any]) -> Dict[str, float]:
@@ -478,6 +538,8 @@ def check_doc(ctx: Context, data: Dict[str, Any], others: List[Dict[str, Any]], 
         if not (ln.get("amount") or 0) > 0:
             P(f"{where}: the amount before GST is missing or not more than 0.")
         rate = float(ln.get("gst_rate") or 0)
+        if ln.get("gst_error"):
+            P(f"{where}: {ln['gst_error']}.")
         if rate < 0 or rate > 100:
             P(f"{where}: GST rate {rate:g}% is not possible.")
         elif rate not in STD_RATES:
@@ -493,7 +555,9 @@ def check_doc(ctx: Context, data: Dict[str, Any], others: List[Dict[str, Any]], 
             P(f"{where}: the sales ledger is missing.")
     t = totals(kind, data)
     if t["gst"] > 0 and not data.get("gst_kind"):
-        if data.get("gst_kind_given"):
+        if data.get("gst_mixed"):
+            P(f"Use the same GST on every line of one {word}: CGST and SGST, or IGST.")
+        elif data.get("gst_kind_given"):
             P("The GST type is not CGST + SGST or IGST.")
         else:
             C("GST type is empty: CGST + SGST (same state) is used.")
@@ -1062,7 +1126,8 @@ def _invoice_request(b: ImportBatch, data: Dict[str, Any]) -> Any:
         "customer_group": data.get("_new_group") or data.get("customer_group") or "Sundry Debtors",
         "invoice_no": data.get("ref") or "", "invoice_date": data["date"], "gst_kind": data.get("gst_kind") or "intra",
         "credit_days": data.get("credit_days"), "party_gstin": data.get("gstin") or "",
-        "lines": [{"ledger": ln["ledger"], "group": ln.get("group") or "Sales Accounts", "description": ln.get("description") or "", "amount": ln["amount"], "gst_rate": ln.get("gst_rate") or 0}
+        "lines": [{"ledger": ln["ledger"], "group": ln.get("group") or "Sales Accounts", "description": ln.get("description") or "", "amount": ln["amount"], "gst_rate": ln.get("gst_rate") or 0,
+                   "gst_amount": ln.get("gst_amount") if ln.get("gst_rate") else None}
                   for ln in data["lines"]],
     })
 
@@ -1250,7 +1315,7 @@ def result_xlsx(db: Session, b: ImportBatch) -> bytes:
             first = i == 0
             rows.append([ln.get("row"), xl.dmy(data.get("date") or "") if first else "", (res.get("party") or data.get("party")) if first else "",
                          (res.get("ref") or data.get("ref") or "") if first else "", ln.get("item") or ln.get("ledger") or "",
-                         float(ln.get("amount") or 0), float(ln.get("gst_rate") or 0), _line_gst(b.kind, ln),
+                         float(ln.get("amount") or 0), *_gst_columns(data.get("gst_kind"), _line_gst(b.kind, ln)),
                          st if first else "", (res.get("voucher_no") or "") if first else "", why if first else ""])
     if money_kind:
         rows = []
@@ -1268,9 +1333,9 @@ def result_xlsx(db: Session, b: ImportBatch) -> bytes:
         return xl.workbook([f"Import result - {b.company}", f"{b.file_name} · {out['counts']['posted']} posted, {out['counts']['failed']} not posted"],
                            [("Result", head, rows, [5], [6, 12, 28, 16, 14, 18, 22, 18, 22, 12, 80])])
     head = ["Row", "Date", "Supplier" if b.kind == "bill" else "Customer", "Bill no" if b.kind == "bill" else "Invoice no",
-            "Item" if b.kind == "bill" else "Sales ledger", "Amount before GST", "GST %", "GST", "Status", "Tally voucher", "Reason / notes"]
+            "Item" if b.kind == "bill" else "Sales ledger", "Amount before GST", "CGST", "SGST", "IGST", "Status", "Tally voucher", "Reason / notes"]
     return xl.workbook([f"Import result - {b.company}", f"{b.file_name} · {out['counts']['posted']} posted, {out['counts']['failed']} not posted"],
-                       [("Result", head, rows, [6, 8], [6, 12, 28, 16, 24, 14, 7, 12, 22, 12, 80])])
+                       [("Result", head, rows, [6, 7, 8, 9], [6, 12, 28, 16, 24, 14, 10, 10, 10, 22, 12, 80])])
 
 
 def _audit(user: User, action: str, company: str, ref: str, summary: str, old: Any = None, new: Any = None) -> None:

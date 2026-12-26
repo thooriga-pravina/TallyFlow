@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from backend.app.services.statement_matching import match_bills_and_payments
+from backend.app.services.tds_totals import tds_credit
 
 
 def _groups(company: str) -> Dict[str, str]:
@@ -64,6 +65,7 @@ def from_transactions(company: str, per_vendor: Dict[str, List[Dict[str, Any]]],
                 "outstanding": amt,
                 "voucher_no": inv.voucher_no,
                 "master_id": str(raw.get("master_id") or ""),
+                "tally_tds": tds_credit(raw, vendor),     # TDS credited in the bill's own voucher
                 "vch_type": str(raw.get("type") or ""),
                 "tally_due": _tally_due(bills, inv),
                 "label": f"Bill #{inv.bill_ref} ({inv.bill_date}) — ₹{amt:,.2f}{part}",
