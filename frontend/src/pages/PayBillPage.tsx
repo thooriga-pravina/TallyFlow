@@ -39,6 +39,7 @@ import { focusSibling } from '../keyboard/keyboard';
 import { CompanyOptions } from '../components/Common/CompanyOptions';
 import { DirectEntryForm, NoBillTick } from '../components/Entry/DirectEntryForm';
 import { PageHeader } from '../components/Common/PageHeader';
+import { UnpaidBillPicker } from '../components/Payments/UnpaidBillPicker';
 import { GroupTag, groupFor } from '../components/Common/GroupTag';
 
 const PAYMENT_MODES = ['Cash', 'UPI', 'Bank Cheque', 'Net Banking (NEFT)'] as const;
@@ -91,6 +92,13 @@ export const PayBillPage: React.FC = () => {
   const [instrumentRef, setInstrumentRef] = useState(searchParams.get('utr') || '');   // from bank reconciliation
   const [paymentDate, setPaymentDate] = useState(() => (/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('date') || '') ? searchParams.get('date')! : todayStr));   // the day the bank paid
   const [chequeDate, setChequeDate] = useState(todayStr);
+
+  // The supplier was chosen first: their unpaid bills are listed with tick boxes
+  const [bySupplier, setBySupplier] = useState(false);
+  // Two or more ticked bills, paid by one payment: bill number -> amount for that bill
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  const pickedRefs = Object.keys(picks);
+  const multi = pickedRefs.length > 1;
 
   // Auto-detection flag
   const [autoDetectedCompany, setAutoDetectedCompany] = useState<string | null>(null);
@@ -190,12 +198,24 @@ export const PayBillPage: React.FC = () => {
   const { data: allUnpaidData, isLoading: isBillsLoading } = useQuery<PagedBillsResponse>({
     queryKey: ['unpaid_bills', 'ALL_OPEN_COMPANIES'],
     queryFn: async () => {
-      const res = await api.get<PagedBillsResponse>('/bills/unpaid?page=1&page_size=1000');
+      const res = await api.get<PagedBillsResponse>('/bills/unpaid?page=1&page_size=1000', { timeout: 120000 });
       return res.data;
     },
     staleTime: 15000,
   });
-  const allBills = allUnpaidData?.items || [];
+  // The chosen company on its own: much faster than every open company, so its suppliers and bills come first
+  const { data: companyUnpaid, isLoading: isCompanyBillsLoading } = useQuery<PagedBillsResponse>({
+    queryKey: ['unpaid_bills', selectedCompany],
+    queryFn: async () =>
+      (await api.get<PagedBillsResponse>(`/bills/unpaid?page=1&page_size=1000&company=${encodeURIComponent(selectedCompany)}`, { timeout: 120000 })).data,
+    enabled: !!selectedCompany,
+    staleTime: 15000,
+  });
+  const allBills = useMemo(() => {
+    const every = allUnpaidData?.items || [];
+    if (!companyUnpaid?.items) return every;
+    return [...companyUnpaid.items.filter((b) => b.company === selectedCompany), ...every.filter((b) => b.company !== selectedCompany)];
+  }, [allUnpaidData, companyUnpaid, selectedCompany]);
 
   // Fetch masters (banks) for selected company
   const { data: masters } = useQuery<MastersData>({
@@ -276,10 +296,9 @@ export const PayBillPage: React.FC = () => {
   const matchedBill = useMemo<BillItem | undefined>(() => {
     const q = normalizeRef(selectedBillRef || billSearchInput);
     if (!q) return undefined;
-    return allBills.find(
-      (b) => normalizeRef(b.ref) === q
-    );
-  }, [selectedBillRef, billSearchInput, allBills]);
+    const same = allBills.filter((b) => normalizeRef(b.ref) === q);
+    return same.find((b) => b.vendor === vendor && b.company === selectedCompany) ?? same[0];
+  }, [selectedBillRef, billSearchInput, allBills, vendor, selectedCompany]);
 
   // When matchedBill is found (upon typing, allBills load, or settle click), auto-fill vendor, amount, company!
   useEffect(() => {
@@ -299,8 +318,54 @@ export const PayBillPage: React.FC = () => {
     }
   }, [matchedBill]);
 
+  const supplierNames = useMemo(
+    () => Array.from(new Set(allBills.filter((b) => b.company === selectedCompany).map((b) => b.vendor))).sort((a, b) => a.localeCompare(b)),
+    [allBills, selectedCompany],
+  );
+  const supplierBills = useMemo(() => {
+    const v = vendor.trim().toLowerCase();
+    return v ? allBills.filter((b) => b.company === selectedCompany && b.vendor.toLowerCase() === v) : [];
+  }, [allBills, vendor, selectedCompany]);
+  const showPicker = supplierBills.length > (bySupplier ? 0 : 1);
+
+  // What is ticked in the list: several bills, or the one chosen bill
+  const ticked: Record<string, string> = multi ? picks
+    : matchedBill && supplierBills.some((b) => b.ref === matchedBill.ref) ? { [matchedBill.ref]: amount } : {};
+  const totalOf = (m: Record<string, string>) =>
+    String(Object.values(m).reduce((sum, v) => sum + Math.round((parseFloat(v) || 0) * 100), 0) / 100);
+
+  const applyPicks = (next: Record<string, string>) => {
+    const refs = Object.keys(next);
+    const one = refs.length === 1 ? refs[0] : '';
+    setPicks(refs.length > 1 ? next : {});
+    setSelectedBillRef(one);
+    setBillSearchInput(one);
+    setAmount(refs.length > 1 ? totalOf(next) : one ? next[one] : '');
+  };
+  const toggleBill = (b: BillItem) => {
+    const next = { ...ticked };
+    if (b.ref in next) delete next[b.ref];
+    else next[b.ref] = String(b.amount);
+    applyPicks(next);
+  };
+  const changePickAmount = (ref: string, value: string) => {
+    if (multi) applyPicks({ ...picks, [ref]: value });
+    else setAmount(value);
+  };
+  // The supplier typed or picked first: any bill chosen for another name is dropped
+  const handleSupplierChange = (value: string) => {
+    const known = supplierNames.find((n) => n.toLowerCase() === value.trim().toLowerCase());
+    setVendor(known ?? value);
+    setBySupplier(true);
+    applyPicks({});
+  };
+  useEffect(() => { setPicks({}); }, [selectedCompany]);
+  useEffect(() => { if (searchParams.get('ref')) { setPicks({}); setBySupplier(false); } }, [searchParams]);
+
   // Function to select and auto-fill a bill
   const handleSelectBill = (b: BillItem) => {
+    setPicks({});
+    setBySupplier(false);
     const cleanRef = b.ref.replace(/^#+/, '').trim();
     setSelectedBillRef(cleanRef);
     setBillSearchInput(cleanRef);
@@ -320,6 +385,8 @@ export const PayBillPage: React.FC = () => {
 
   // Function when user types directly into bill number box
   const handleBillInputChange = (val: string) => {
+    setPicks({});
+    setBySupplier(false);
     setBillSearchInput(val);
     setIsBillDropdownOpen(true);
 
@@ -344,6 +411,8 @@ export const PayBillPage: React.FC = () => {
 
   // Clear bill selection
   const handleClearBill = () => {
+    setPicks({});
+    setBySupplier(false);
     setSelectedBillRef('');
     setBillSearchInput('');
     setVendor('');
@@ -383,6 +452,7 @@ export const PayBillPage: React.FC = () => {
         confirm_over_limit: !!opts.confirmOverLimit,
         company: selectedCompany,
         ref: selectedBillRef || undefined,
+        bills: multi ? pickedRefs.map((ref) => ({ ref, amount: parseFloat(picks[ref]) })) : undefined,
         vendor: vendor.trim(),
         payment_mode: paymentMode,
         payment_date: paymentDate,
@@ -396,7 +466,7 @@ export const PayBillPage: React.FC = () => {
       const data = res.data;
       setPaymentResult({
         vendor: vendor.trim(),
-        ref: selectedBillRef || 'General Advance',
+        ref: multi ? pickedRefs.join(', #') : selectedBillRef || 'General Advance',
         amount: parseFloat(amount),
         mode: paymentMode,
         clearedAmount: data.smart_split?.bill_amount_cleared ?? parseFloat(amount),
@@ -423,6 +493,8 @@ export const PayBillPage: React.FC = () => {
       setCashBlock(null);
       setNoticeAccepted(false);
       // Reset form
+      setPicks({});
+      setBySupplier(false);
       setSelectedBillRef('');
       setBillSearchInput('');
       setVendor('');
@@ -484,7 +556,7 @@ export const PayBillPage: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!matchedBill) {
+    if (!multi && !matchedBill) {
       error('Choose the bill', 'Advance payments are not allowed. Pick the unpaid bill you are paying from the list.');
       return;
     }
@@ -497,7 +569,19 @@ export const PayBillPage: React.FC = () => {
       error('Invalid Amount', 'Please enter a valid disbursement amount greater than ₹0.');
       return;
     }
-    if (numAmt > matchedBill.amount + 0.004) {
+    for (const ref of multi ? pickedRefs : []) {
+      const bill = supplierBills.find((b) => b.ref === ref);
+      const part = parseFloat(picks[ref]);
+      if (!bill) {
+        error('Bill no longer unpaid', `Bill #${ref} is not in the unpaid list any more. Untick it and try again.`);
+        return;
+      }
+      if (!(part > 0) || part > bill.amount + 0.004) {
+        error('Check the amount', `Bill #${ref}: enter more than ₹0 and not more than ₹${bill.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}.`);
+        return;
+      }
+    }
+    if (!multi && matchedBill && numAmt > matchedBill.amount + 0.004) {
       error('More than is due', `Bill #${matchedBill.ref} has only ₹${matchedBill.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} to pay. A payment above the bill (an advance) is not allowed.`);
       return;
     }
@@ -584,8 +668,69 @@ export const PayBillPage: React.FC = () => {
           {/* Main Payment Form Card */}
           <div className="bg-surface border border-border rounded-xl shadow-xs p-4">
             <form onSubmit={handleSubmit} className="space-y-3">
+              {/* Row: Payee Vendor & Payment Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Payee Vendor */}
+                <div>
+                  <label className="block text-2xs uppercase tracking-wider text-text-muted font-bold mb-1">
+                    Pay to (supplier) <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={vendor}
+                    onChange={(e) => handleSupplierChange(e.target.value)}
+                    list="pay-suppliers"
+                    autoComplete="off"
+                    placeholder="Supplier name"
+                    className="w-full bg-background border border-border text-text text-xs rounded py-2.5 px-3 focus:outline-none focus:border-primary transition-colors"
+                  />
+                  <datalist id="pay-suppliers">
+                    {supplierNames.map((n) => <option key={n} value={n} />)}
+                  </datalist>
+                  {masters?.ledger_groups?.[vendor.trim()] && (
+                    <span className="text-2xs text-text-muted mt-1 block" data-testid="party-group">Tally group: <b className="text-text">{masters.ledger_groups[vendor.trim()]}</b></span>
+                  )}
+                </div>
+
+                {/* Payment Date */}
+                <div>
+                  <label className="block text-2xs uppercase tracking-wider text-text-muted font-bold mb-1">
+                    Payment Date <span className="text-error">*</span>
+                  </label>
+                  <div
+                    className="relative cursor-pointer"
+                    onClick={(e) => {
+                      const input = e.currentTarget.querySelector('input');
+                      try {
+                        input?.showPicker();
+                      } catch {
+                        input?.focus();
+                      }
+                    }}
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-primary absolute left-2.5 top-3 pointer-events-none" />
+                    <input
+                      type="date"
+                      required
+                      value={paymentDate}
+                      onChange={(e) => setPaymentDate(e.target.value)}
+                      onClick={(e) => {
+                        try {
+                          e.currentTarget.showPicker();
+                        } catch {
+                          // Fallback
+                        }
+                      }}
+                      className="w-full bg-background border border-border text-text text-xs rounded py-2.5 pl-8 pr-3 focus:outline-none focus:border-primary transition-colors cursor-pointer"
+                      title="Click anywhere to open calendar"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Smart Bill Number Entry with Multi-Company Auto-Detection */}
-              <div className="relative space-y-1" ref={billDropdownRef}>
+              <div className={bySupplier && showPicker ? 'hidden' : 'relative space-y-1'} ref={billDropdownRef}>
                 <div className="flex items-center justify-between">
                   <label className="block text-2xs uppercase tracking-wider text-text-muted font-bold">
                     Bill number (choose the unpaid bill you are paying) <span className="text-error">*</span>
@@ -669,7 +814,6 @@ export const PayBillPage: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <NoBillTick checked={false} onChange={setDirect} />
 
                 {/* Dropdown Suggestions */}
                 {isBillDropdownOpen && (
@@ -758,61 +902,13 @@ export const PayBillPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Row: Payee Vendor & Payment Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Payee Vendor */}
-                <div>
-                  <label className="block text-2xs uppercase tracking-wider text-text-muted font-bold mb-1">
-                    Pay to (supplier) <span className="text-error">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={vendor}
-                    onChange={(e) => setVendor(e.target.value)}
-                    placeholder="Supplier name"
-                    className="w-full bg-background border border-border text-text text-xs rounded py-2.5 px-3 focus:outline-none focus:border-primary transition-colors"
-                  />
-                  {masters?.ledger_groups?.[vendor.trim()] && (
-                    <span className="text-2xs text-text-muted mt-1 block" data-testid="party-group">Tally group: <b className="text-text">{masters.ledger_groups[vendor.trim()]}</b></span>
-                  )}
-                </div>
-
-                {/* Payment Date */}
-                <div>
-                  <label className="block text-2xs uppercase tracking-wider text-text-muted font-bold mb-1">
-                    Payment Date <span className="text-error">*</span>
-                  </label>
-                  <div
-                    className="relative cursor-pointer"
-                    onClick={(e) => {
-                      const input = e.currentTarget.querySelector('input');
-                      try {
-                        input?.showPicker();
-                      } catch {
-                        input?.focus();
-                      }
-                    }}
-                  >
-                    <Calendar className="w-3.5 h-3.5 text-primary absolute left-2.5 top-3 pointer-events-none" />
-                    <input
-                      type="date"
-                      required
-                      value={paymentDate}
-                      onChange={(e) => setPaymentDate(e.target.value)}
-                      onClick={(e) => {
-                        try {
-                          e.currentTarget.showPicker();
-                        } catch {
-                          // Fallback
-                        }
-                      }}
-                      className="w-full bg-background border border-border text-text text-xs rounded py-2.5 pl-8 pr-3 focus:outline-none focus:border-primary transition-colors cursor-pointer"
-                      title="Click anywhere to open calendar"
-                    />
-                  </div>
-                </div>
-              </div>
+              {!showPicker && !!vendor.trim() && isCompanyBillsLoading && (
+                <p className="text-2xs text-text-muted" role="status">Reading unpaid bills from Tally…</p>
+              )}
+              {showPicker && (
+                <UnpaidBillPicker key={`${selectedCompany}|${vendor}`} bills={supplierBills} picks={ticked} onToggle={toggleBill} onAmount={changePickAmount} />
+              )}
+              <NoBillTick checked={false} onChange={setDirect} />
 
               {/* Payment Mode Selector Tabs */}
               <div>
@@ -991,6 +1087,8 @@ export const PayBillPage: React.FC = () => {
                   required
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  readOnly={multi}
+                  title={multi ? `Total of the ${pickedRefs.length} ticked bills: change an amount on its bill line` : undefined}
                   placeholder="0.00"
                   className="w-full bg-background border border-border text-text text-base font-mono font-bold rounded py-2.5 px-3 focus:outline-none focus:border-primary transition-colors"
                 />
@@ -1104,9 +1202,19 @@ export const PayBillPage: React.FC = () => {
               <div className="flex justify-between items-center text-xs">
                 <span className="text-text-muted">Against Bill #:</span>
                 <span className="font-mono font-bold text-primary">
-                  {selectedBillRef ? `#${selectedBillRef}` : 'Choose a bill'}
+                  {multi ? `${pickedRefs.length} bills` : selectedBillRef ? `#${selectedBillRef}` : 'Choose a bill'}
                 </span>
               </div>
+              {multi && (
+                <div className="max-h-24 overflow-y-auto space-y-0.5" data-testid="preview-bills">
+                  {pickedRefs.map((ref) => (
+                    <div key={ref} className="flex justify-between text-2xs">
+                      <span className="font-mono text-text-muted">#{ref}</span>
+                      <span className="font-mono text-text">{formatINR(parseFloat(picks[ref]) || 0)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="border-t border-border pt-2 space-y-1.5 text-xs">
                 {/* Debit Line (Vendor) */}
@@ -1464,7 +1572,7 @@ export const PayBillPage: React.FC = () => {
           })()}
 
           {/* Supplier Pending Invoices / Quick Settle Card - Only displayed when no bill is entered */}
-          {!selectedBillRef && !billSearchInput.trim() && (
+          {!multi && !bySupplier && !selectedBillRef && !billSearchInput.trim() && (
             <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
               <div className="flex items-center justify-between pb-2 border-b border-border">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-text">
@@ -1657,7 +1765,7 @@ export const PayBillPage: React.FC = () => {
                 <span className="font-semibold text-text">{paymentResult.mode}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-text-muted">Cleared Against Bill:</span>
+                <span className="text-text-muted">{paymentResult.ref.includes(', #') ? 'Cleared Against Bills:' : 'Cleared Against Bill:'}</span>
                 <span className="font-mono font-bold text-success">
                   #{paymentResult.ref} (₹{paymentResult.clearedAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })})
                 </span>

@@ -387,6 +387,11 @@ class PaymentDeleteRequest(BaseModel):
     reason: str = Field("", max_length=300)
 
 
+class BillPart(BaseModel):
+    ref: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
+
+
 class PaymentRequest(BaseModel):
     company: str
     ref: str = Field(default="On Account", description="Bill reference to settle or 'On Account'")
@@ -400,6 +405,14 @@ class PaymentRequest(BaseModel):
     debit_group: Optional[str] = Field(default="Sundry Creditors", description="Debit ledger group (Fixed Assets, Direct Expenses, Indirect Expenses, Duties & Taxes, Sundry Creditors)")
     attachment_ids: List[str] = Field(default_factory=list, description="Uploaded payment proofs (UTR screenshot, cheque, bank advice)")
     confirm_over_limit: bool = Field(default=False, description="User confirmed the notice: cash to this supplier today goes above the day limit (s.40A(3))")
+    bills: List[BillPart] = Field(default_factory=list, max_length=50,
+                                  description="Several bills of one supplier paid by one voucher; `amount` is their total")
+
+    @model_validator(mode="after")
+    def _name_the_bills(self) -> "PaymentRequest":
+        if self.bills:
+            self.ref = ", ".join(b.ref.strip() for b in self.bills)
+        return self
 
 
 class SmartSplitInfo(BaseModel):

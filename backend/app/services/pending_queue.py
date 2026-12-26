@@ -361,6 +361,7 @@ def _post_to_tally(entry: PendingEntry, credit_days: Optional[int] = None, db: O
         debit_group=p.get("debit_group") or "Sundry Creditors",
         narration_tag=tag,
         extra_narration=doc_note,
+        bills=p.get("bills") or [],
     )
     return ok, msg
 
@@ -483,7 +484,9 @@ def post_all(db: Session, actor: User, ids: Optional[List[str]] = None) -> Dict[
                     continue
             if entry.kind == "payment":
                 # Its bill failed or is still waiting: posting the payment now would leave it unlinked.
-                bill = waiting_bill(db, entry.company, str(payload_of(entry).get("ref", "")))
+                p = payload_of(entry)
+                refs = [b.get("ref") for b in p.get("bills") or []] or [p.get("ref", "")]
+                bill = next((w for w in (waiting_bill(db, entry.company, str(r)) for r in refs) if w is not None), None)
                 if bill is not None and bill.id != entry.id:
                     entry.status = FAILED
                     entry.error = f"Waiting for its bill #{payload_of(bill).get('ref')} to be posted first."

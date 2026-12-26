@@ -112,7 +112,20 @@ def require_open_bill(db: Session, req: PaymentRequest) -> None:
     The bill is looked up among the unpaid bills read from Tally (or the last copy when Tally is offline) and
     among bills saved in Pending. When nothing can be read at all (offline, no copy) the payment is not blocked.
     """
-    ref = (req.ref or "").strip()
+    if not req.bills:
+        _require_open(db, req, (req.ref or "").strip(), req.amount)
+        return
+    refs = ["".join(b.ref.split()).lstrip("#").lower() for b in req.bills]
+    if len(set(refs)) != len(refs):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The same bill is chosen twice.")
+    if sum(round(b.amount * 100) for b in req.bills) != round(req.amount * 100):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="The payment amount is not the total of the chosen bills.")
+    for b in req.bills:
+        _require_open(db, req, b.ref.strip(), b.amount)
+
+
+def _require_open(db: Session, req: PaymentRequest, ref: str, amount: float) -> None:
     if not ref or ref == "On Account":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="Choose the bill you are paying. Advance payments are not allowed.")
@@ -134,7 +147,7 @@ def require_open_bill(db: Session, req: PaymentRequest) -> None:
                                 detail=f"Bill #{ref} from {req.vendor} is not an unpaid bill in {req.company}. "
                                        "Advance payments are not allowed: pick an unpaid bill.")
         due = float(mine[0].get("amount") or 0)
-    if due is not None and req.amount > due + 0.004:
+    if due is not None and amount > due + 0.004:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"Bill #{ref} has only Rs. {due:,.2f} to pay. A payment above the bill (an advance) is not allowed.")
 
@@ -169,11 +182,15 @@ def record_payment(
     # Payment proofs (optional): the user's own uploads for this company
     atts = attachments.validate_ids(db, req.attachment_ids, req.company, current_user)
     link_ref = req.ref if req.ref and req.ref != "On Account" else f"{req.vendor} {req.payment_date}"
+    refs = [b.ref.strip() for b in req.bills] or [req.ref]
+    if req.bills:
+        link_ref = refs[0]                                    # proofs are filed under the first of the bills
 
     # 3. Tally offline, or the bill is still waiting: save now, post later
     reason = None
-    if pending_queue.waiting_bill(db, req.company, req.ref):
-        reason = f"bill #{req.ref} is waiting to be posted"
+    waiting = next((r for r in refs if pending_queue.waiting_bill(db, req.company, r)), None)
+    if waiting:
+        reason = f"bill #{waiting} is waiting to be posted"
     elif not is_tally_reachable():
         reason = "Tally Prime offline"
     if reason:
@@ -184,7 +201,7 @@ def record_payment(
                                details=payment_details(req.model_dump(), notice.get("notice_confirmed")),
                                user=current_user, atts=atts, posted=False, pending_id=entry.id)
         why = ("Tally Prime is offline" if reason == "Tally Prime offline"
-               else f"Bill #{req.ref} is not in Tally yet")
+               else f"Bill #{waiting} is not in Tally yet")
         return PaymentResponse(
             success=True,
             queued=True,
@@ -210,6 +227,7 @@ def record_payment(
         instrument_date=req.instrument_date,
         debit_group=req.debit_group or "Sundry Creditors",
         extra_narration=attachments.narration_note(atts),
+        bills=[b.model_dump() for b in req.bills],
     )
 
     if not success:

@@ -85,6 +85,12 @@ def match_bills_and_payments(
                 continue
             if _payment_explicitly_matches_bill(p, b_vch, b_ref):
                 take = min(needed, payment_remaining[p_idx])
+                named = [a for a in p.get("allocations", []) if isinstance(a, dict) and a.get("name")]
+                if len(named) > 1:   # one payment for several bills: this bill gets only what Tally marked against it
+                    mine = {k.lower() for k in (b_vch, b_ref) if k and k != "N/A"}
+                    share = sum(float(a.get("amount") or 0) for a in named if str(a["name"]).strip().lower() in mine)
+                    if share > 0:
+                        take = min(take, share)
                 payment_remaining[p_idx] -= take
                 bill_paid_amounts[b_idx] += take
                 needed -= take

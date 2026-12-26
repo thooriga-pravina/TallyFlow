@@ -71,7 +71,13 @@ def _bill(company: str, supplier: str, ref: str) -> Dict[str, Any]:
     if not debits:
         raise HTTPException(409, f"Bill {ref} of {names[0]} has no item / expense line to take the GST from.")
     item, item_amt = max(debits, key=lambda x: x[1])
-    paid = round(sum(float(t.get("paid_amount") or 0) for t in txs if any(_key(a.get("name")) == _key(ref) for a in t.get("allocations") or [])), 2)
+    paid = 0.0
+    for t in txs:
+        allocs = t.get("allocations") or []
+        mine = [a for a in allocs if _key(a.get("name")) == _key(ref)]
+        if mine:   # a payment for several bills counts only its share for this one
+            paid += sum(float(a.get("amount") or 0) for a in mine) if len(allocs) > 1 else float(t.get("paid_amount") or 0)
+    paid = round(paid, 2)
     return {"supplier": names[0], "ref": ref, "date": iso(b.get("date")), "voucher_no": b.get("voucher_no"), "master_id": b.get("master_id"),
             "type": b.get("type"), "total": round(float(b.get("bill_amount") or 0), 2), "item_ledger": item, "item_amount": round(item_amt, 2),
             "paid": paid}

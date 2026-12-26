@@ -521,6 +521,7 @@ def create_payment_transaction(
     debit_group: Optional[str] = "Sundry Creditors",
     narration_tag: str = "",
     extra_narration: str = "",
+    bills: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[bool, str, Dict[str, Any]]:
     def _call():
         clean_mode = "Cash" if "Cash" in payment_mode else ("UPI" if "UPI" in payment_mode else ("Cheque" if "Cheque" in payment_mode else "Net Banking"))
@@ -540,6 +541,7 @@ def create_payment_transaction(
             port=_tally_port(),
             narration_tag=narration_tag,
             extra_narration=extra_narration,
+            bill_allocations=[(b["ref"], b["amount"]) for b in bills or []],
         )
         success = bool(res.get("success"))
         raw_err = res.get("line_error") or res.get("message") or "Tally rejected payment voucher"

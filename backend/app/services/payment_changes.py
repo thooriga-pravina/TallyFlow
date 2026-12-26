@@ -132,7 +132,7 @@ def delete_payment(db: Any, user: Any, company: str, vendor: str, master_id: str
          {"vendor": vendor, "voucher_no": raw.get("voucher_no"), "amount": amt, "date": raw.get("date"), "against": bill,
           "narration": raw.get("narration"), "reason": reason or ""},
          f"Deleted payment {raw.get('voucher_no')} of Rs. {amt:,.2f} to {vendor} ({reason or 'no reason given'})")
-    return {"success": True, "message": f"Payment of Rs. {amt:,.2f} deleted." + (f" Bill {bill} is unpaid again." if bill else "")}
+    return {"success": True, "message": f"Payment of Rs. {amt:,.2f} deleted." + ((f" Bills {bill} are unpaid again." if len(raw.get("allocations") or []) > 1 else f" Bill {bill} is unpaid again.") if bill else "")}
 
 
 def edit_payment(db: Any, user: Any, req: Any) -> Dict[str, Any]:
@@ -145,7 +145,7 @@ def edit_payment(db: Any, user: Any, req: Any) -> Dict[str, Any]:
     raw, txs = find_payment(req.company, vendor, req.master_id, "changed")
     shp = shape(raw, vendor)
     if shp is None or not shp["bill_ref"]:
-        raise _409("This payment has TDS, an advance part or several lines, so it cannot be edited here. Delete it and pay the bill again.")
+        raise _409("This payment covers several bills, or has TDS or an advance part, so it cannot be edited here. Delete it and pay the bill again.")
     if " ".join(req.vendor.split()).lower() != vendor.lower():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The supplier of a payment cannot be changed.")
     if req.amount <= 0:

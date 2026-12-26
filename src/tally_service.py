@@ -1322,6 +1322,7 @@ def post_single_payment(
     port: int | None = None,
     narration_tag: str = "",
     extra_narration: str = "",
+    bill_allocations: list | None = None,   # [(bill number, amount)]: one payment against several bills
 ) -> dict:
     """Post a Payment Voucher in Tally Prime supporting Cheque, Cash, GPay, and Net Banking.
 
@@ -1431,7 +1432,9 @@ def post_single_payment(
         parts = [f"{action_desc} ({payment_mode})"]
         if cheque_no:
             parts.append(f"Ref/Inst No: {cheque_no}")
-        if linked_bill_ref:
+        if bill_allocations:
+            parts.append("[Against Bills: " + "; ".join(f"{r} (₹{Decimal(str(a)):,.2f})" for r, a in bill_allocations) + "]")
+        elif linked_bill_ref:
             due_dec = Decimal(str(bill_due_amount)) if bill_due_amount is not None else None
             if due_dec is not None and dec_amount > due_dec:
                 excess_dec = dec_amount - due_dec
@@ -1462,7 +1465,13 @@ def post_single_payment(
     ET.SubElement(dr_entry, "AMOUNT").text = format(-dec_amount, ".2f")
 
     # If linked to a specific bill, add Bill Allocation Against Reference (Agst Ref)
-    if linked_bill_ref:
+    if bill_allocations:
+        for bill_name, part in bill_allocations:
+            alloc = ET.SubElement(dr_entry, "BILLALLOCATIONS.LIST")
+            ET.SubElement(alloc, "NAME").text = str(bill_name)
+            ET.SubElement(alloc, "BILLTYPE").text = "Agst Ref"
+            ET.SubElement(alloc, "AMOUNT").text = format(-Decimal(str(part)), ".2f")
+    elif linked_bill_ref:
         due_dec = Decimal(str(bill_due_amount)) if bill_due_amount is not None else None
         if due_dec is not None and dec_amount > due_dec:
             excess_dec = dec_amount - due_dec
