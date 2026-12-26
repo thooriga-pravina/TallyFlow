@@ -156,7 +156,7 @@ flowchart TD
 * **The bill preview shows GST and TDS:** the TDS Payable credit line, the GST included, the amount before GST, the TDS rate and base, and the amount payable to the supplier.
 * **Customers pages:** Unpaid Invoices has a *Due this week* total and age buttons (0-30, 31-60, 61-90, 90+ days); Customer Statements show *Oldest late* and *Last received* (and how fast a customer usually pays); Add Invoice lines are compact rows.
 
-Older changes are in the [GitHub releases](https://github.com/Pravink1005/tallysync/releases).
+Older changes are in the [GitHub releases](https://github.com/thooriga-pravina/TallyFlow/releases).
 
 ---
 
@@ -194,7 +194,7 @@ The cursor is placed in the first field whenever you open a screen. The keys are
 No Python, Node.js, Git, or terminal commands are needed.
 
 1. **Download the installer**
-   * Get the latest `TallyFlow_Universal_Setup_v<version>.exe` (~52 MB) from the [GitHub Releases page](https://github.com/Pravink1005/tallysync/releases).
+   * Get the latest `TallyFlow_Universal_Setup_v<version>.exe` (~52 MB) from the [GitHub Releases page](https://github.com/thooriga-pravina/TallyFlow/releases).
 2. **Run setup**
    * Double-click the installer. No administrator rights are needed.
    * If Windows SmartScreen shows "Windows protected your PC", click **More info ➔ Run anyway** (the installer is not code-signed yet).
@@ -222,8 +222,8 @@ No Python, Node.js, Git, or terminal commands are needed.
 
 #### 2. Get the code
 ```powershell
-git clone -b universal-windows-installer https://github.com/Pravink1005/tallysync.git
-cd tallysync
+git clone -b main https://github.com/thooriga-pravina/TallyFlow.git
+cd TallyFlow
 pip install -r requirements.txt
 
 # Only if you change files under frontend/src:
@@ -243,7 +243,7 @@ cd ..
   ```powershell
   .\start_production.bat
   ```
-  Pulls the latest code from `universal-windows-installer`, installs missing Python packages (again whenever `requirements.txt` changes), finds Tally Prime, starts the server on port 8000 and opens your default browser.
+  Pulls the latest code from `main`, installs missing Python packages (again whenever `requirements.txt` changes), finds Tally Prime, starts the server on port 8000 and opens your default browser.
 
 ---
 
@@ -547,7 +547,7 @@ Everything TallyFlow stores is in **`%APPDATA%\TallyFlow`** (`C:\Users\<your Win
 
 ## 🔄 Automatic Updates
 
-Installed copies of TallyFlow (v2.0.2 and later) update themselves from the [GitHub Releases](https://github.com/Pravink1005/tallysync/releases) of this repository.
+Installed copies of TallyFlow (v2.0.2 and later) update themselves from the [GitHub Releases](https://github.com/thooriga-pravina/TallyFlow/releases) of this repository.
 
 ### What users see
 1. Every time TallyFlow starts, it checks GitHub in the background (the app opens normally even without internet).
@@ -560,7 +560,7 @@ Installed copies of TallyFlow (v2.0.2 and later) update themselves from the [Git
 | Piece | Role |
 | :--- | :--- |
 | `src/version.py` | Single source of the app version (used by the app, API and installer). |
-| `src/updater.py` | Finds the newest release created from the `universal-windows-installer` branch (other branches are ignored), downloads the `.exe`, verifies its SHA-256, backs up the database, and runs the installer silently. |
+| `src/updater.py` | Finds the newest release created from the `main` branch (other branches are ignored), downloads the `.exe`, verifies its SHA-256, backs up the database, and runs the installer silently. |
 | `src/update_ui.py` | The in-app **Install now / Later** dialog. |
 | `update.json` (release asset) | `{"version", "sha256", "mandatory", "notes"}` published with each release. |
 
@@ -573,7 +573,7 @@ Installed copies of TallyFlow (v2.0.2 and later) update themselves from the [Git
 ## 🛠️ How to Publish a New Release
 
 ### One command (recommended)
-Commit and push your code changes on the `universal-windows-installer` branch, then run:
+Commit and push your code changes on the `main` branch, then run:
 ```powershell
 .\build_release.ps1 -Version 2.0.9 -Notes "What changed, in plain words"
 

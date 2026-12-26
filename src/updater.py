@@ -1,7 +1,7 @@
 """Remote auto-update for the TallyFlow Windows desktop app.
 
-Updates are published as GitHub Releases on the ``universal-windows-installer``
-branch of the public repo. Each release carries:
+Updates are published as GitHub Releases on the ``main``
+branch of the GitHub repo. Each release carries:
 
 * ``TallyFlow_Universal_Setup_v<version>.exe`` - the Inno Setup installer
 * ``update.json`` - ``{"version", "sha256", "mandatory", "notes"}`` (optional;
@@ -32,8 +32,8 @@ from typing import Callable, Optional
 from src.app_paths import get_data_dir, get_state_dir, is_frozen
 from src.version import __version__
 
-GITHUB_REPO = "Pravink1005/tallysync"
-RELEASE_BRANCH = "universal-windows-installer"
+GITHUB_REPO = "thooriga-pravina/TallyFlow"
+RELEASE_BRANCH = "main"
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20"
 ALLOWED_DOWNLOAD_HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/",
                           "https://release-assets.githubusercontent.com/")

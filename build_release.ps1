@@ -23,8 +23,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repo   = "Pravink1005/tallysync"
-$Branch = "universal-windows-installer"
+$Repo   = "thooriga-pravina/TallyFlow"
+$Branch = "main"
 $Root   = $PSScriptRoot
 Set-Location $Root
 
@@ -117,7 +117,7 @@ if ($LASTEXITCODE -ne 0) { Fail "git push failed" }
 Step "Publishing GitHub release v$Version"
 # Windows PowerShell 5.1 mangles text piped into native commands, so feed git via a file.
 $credIn = [IO.Path]::GetTempFileName()
-[IO.File]::WriteAllText($credIn, "protocol=https`nhost=github.com`nusername=Pravink1005`n`n")
+[IO.File]::WriteAllText($credIn, "protocol=https`nhost=github.com`nusername=thooriga-pravina`n`n")
 $cred = cmd /c "git credential fill < `"$credIn`""
 Remove-Item $credIn -ErrorAction SilentlyContinue
 $token = ($cred | Where-Object { $_ -like "password=*" }) -replace '^password=', ''

@@ -25,7 +25,7 @@ if exist ".git" (
         echo [*] Checking for updates...
         if not exist ".state" mkdir ".state"
         git rev-parse HEAD > ".state\head_before_pull.txt" 2>nul
-        git pull --ff-only --quiet origin universal-windows-installer >nul 2>&1
+        git pull --ff-only --quiet origin main >nul 2>&1
         if errorlevel 1 (
             echo [!] Could not check for updates ^(offline or local changes^). Continuing with current version.
         ) else (
