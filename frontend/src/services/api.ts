@@ -33,6 +33,11 @@ api.interceptors.response.use(
     if (error.response) {
       const status = error.response.status;
       const raw: any = error.response.data?.detail;
+      // TallyPrime is in Educational mode: the licence screen takes over (no pop-up)
+      if (raw && typeof raw === 'object' && raw.code === 'tally_edu') {
+        window.dispatchEvent(new Event('tallyflow_licence_required'));
+        return Promise.reject(error);
+      }
       // Structured errors that a screen handles itself (e.g. duplicate bill: "post anyway?")
       if (raw && typeof raw === 'object' && (raw.code === 'duplicate_bill' || raw.code === 'cash_limit')) {
         return Promise.reject(error);

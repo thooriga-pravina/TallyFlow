@@ -37,7 +37,10 @@ from backend.app.routers import (
     imports,
     banking,
     journals,
+    licence as licence_router,
 )
+from backend.app.services import licence
+from starlette.concurrency import run_in_threadpool
 
 # Configure logging
 logging.basicConfig(level=getattr(logging, settings.LOG_LEVEL, logging.INFO))
@@ -78,6 +81,22 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
+# Usable without a licensed Tally: signing in, choosing / starting Tally, and the licence check itself.
+OPEN_WITHOUT_LICENCE = ("/api/health", "/api/auth", "/api/licence", "/api/tally")
+
+
+# Added before CORS, so the refusal still carries the CORS headers.
+@app.middleware("http")
+async def licensed_tally_only(request: Request, call_next):
+    path = request.url.path
+    if (path.startswith("/api/") and request.method != "OPTIONS"
+            and not any(path == p or path.startswith(p + "/") for p in OPEN_WITHOUT_LICENCE)):
+        max_age = 30.0 if request.method == "GET" else 2.0      # ask again before anything is saved
+        if await run_in_threadpool(licence.blocked, max_age):
+            return JSONResponse(status_code=423, content={"detail": {"code": licence.CODE, "message": licence.MESSAGE}})
+    return await call_next(request)
+
+
 # Restrictive CORS Configuration
 app.add_middleware(
     CORSMiddleware,
@@ -109,6 +128,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Register API Routers
 app.include_router(health.router)
+app.include_router(licence_router.router)
 app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(masters.router)

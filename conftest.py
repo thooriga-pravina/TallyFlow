@@ -16,6 +16,11 @@ you opt in - only do this against a test company:
 
 from __future__ import annotations
 
+import os as _os
+
+# The licensed-TallyPrime check is off in tests (test_licence.py switches it on itself).
+_os.environ["TALLYFLOW_ALLOW_EDU"] = "1"
+
 import atexit
 import os
 import shutil

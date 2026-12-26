@@ -5,6 +5,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/Common/ErrorBoundary';
+import { LicenceGate } from './components/Common/LicenceGate';
 
 import { AppLayout } from './components/Layout/AppLayout';
 import { handleEnterKey } from './keyboard/keyboard';
@@ -98,7 +99,9 @@ export default function App() {
                     path="/"
                     element={
                       <ProtectedRoute>
-                        <AppLayout />
+                        <LicenceGate>
+                          <AppLayout />
+                        </LicenceGate>
                       </ProtectedRoute>
                     }
                   >
