@@ -30,7 +30,7 @@ export function useMenuGroups(): Group[] {
       { to: '/add-invoice', label: 'Invoice', icon: FileText, visible: hasPermission('add_invoice') },
       { to: '/receive-payment', label: 'Receipt', icon: HandCoins, visible: hasPermission('receive_payment') },
       { to: '/journal', label: 'Journal', hintText: 'Non-cash adjustments (depreciation, accruals, ledger transfers)', icon: NotebookPen, visible: hasPermission('journal') },
-      { to: '/import', label: 'Import from Excel', hintText: 'Many bills or invoices at once from the Excel template', icon: FileSpreadsheet, visible: hasPermission('add_bill') || hasPermission('add_invoice') },
+      { to: '/import', label: 'Import from Excel', hintText: 'Many bills, invoices, payments or receipts at once from the Excel template', icon: FileSpreadsheet, visible: hasPermission('add_bill') || hasPermission('add_invoice') || hasPermission('pay_bill') || hasPermission('receive_payment') },
     ] },
     { title: 'Money', items: [
       { to: '/to-pay', label: 'What to pay', hintText: 'Creditors: money you owe suppliers and the government', icon: Landmark, visible: hasPermission('unpaid_bills') || hasPermission('reports') },

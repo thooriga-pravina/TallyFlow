@@ -95,7 +95,7 @@ def edit_entry(
             payload["customer"], payload["invoice_ref"] = old_payload.get("customer"), old_payload.get("invoice_ref", "")  # who and which invoice stay
     if entry.kind == "bill":
         # This screen has no TDS fields: keep the bill's TDS choice and GST, and re-calculate TDS on the new amount below.
-        payload = {**{k: old_payload[k] for k in ("tds", "gst_amount", "gst_kind") if old_payload.get(k) is not None and k not in payload}, **payload}
+        payload = {**{k: old_payload[k] for k in ("tds", "gst_amount", "gst_kind", "party_gstin") if old_payload.get(k) is not None and k not in payload}, **payload}
     try:
         clean = model(**{**payload, "company": entry.company}).model_dump()
     except ValidationError as exc:

@@ -35,6 +35,8 @@ import { CompanyOptions } from '../components/Common/CompanyOptions';
 import { PageHeader } from '../components/Common/PageHeader';
 import { splitGst } from '../utils/gst';
 import { TypeOrPick } from '../components/Common/TypeOrPick';
+import { PartyGstin } from '../components/Gst/PartyGstin';
+import { cleanGstin, gstinOf, gstinProblem } from '../utils/gstin';
 import { MASTER_GROUPS } from '../utils/masterLedgers';
 import { BillLines, type BillLineDraft, emptyLine, lineParts, lineTotals, linesProblem, toPayload } from '../components/Bills/BillLines';
 
@@ -230,6 +232,7 @@ export const AddBillPage: React.FC = () => {
   const [gstRate, setGstRate] = useState('');
   const [gstCustom, setGstCustom] = useState('');
   const [supplierPan, setSupplierPan] = useState('');
+  const [newGstin, setNewGstin] = useState('');   // GST number typed for a supplier not yet in Tally
   const [panTick, setPanTick] = useState(0);
   const [gstKind, setGstKind] = useState<'intra' | 'inter'>('intra');   // CGST + SGST (same state) or IGST (other state)
   const gstPct = gstRate === 'custom' ? parseFloat(gstCustom) || 0 : parseFloat(gstRate) || 0;
@@ -378,6 +381,7 @@ export const AddBillPage: React.FC = () => {
         attachment_ids: billFiles.length ? uploadedIds.current?.ids ?? [] : [],
         company: selectedCompany,
         vendor: vendor.trim(),
+        ...(knownVendor || !cleanGstin(newGstin) ? {} : { party_gstin: cleanGstin(newGstin) }),
         ref: ref.trim(),
         ...(ref.trim() ? {} : { no_number: true }),
         item: (multi ? lines[0].item : item).trim() || 'Goods/Services',
@@ -429,6 +433,7 @@ export const AddBillPage: React.FC = () => {
       setLines([emptyLine(), emptyLine()]);
       setLinesIncluded(false);
       setSupplierPan('');
+      setNewGstin('');
       setTdsState({ ready: false, choice: null, decision: null });
       setTdsPanelKey((k) => k + 1);
       setTouched({ vendor: false, ref: false, item: false, group: false, amount: false });
@@ -459,6 +464,8 @@ export const AddBillPage: React.FC = () => {
   const tdsStart: 'ask' | 'yes' | 'no' = supplierDefault.data?.default ?? tdsSettings.data?.default_choice ?? 'ask';
   const newSupplier = tdsOn && !!vendor.trim() && !!masters && !(masters.vendors || []).some((v) => v.toLowerCase() === vendor.trim().toLowerCase());
   const panCheck = checkPan(supplierPan);
+  const knownVendor = (masters?.vendors || []).find((v) => v.toLowerCase() === vendor.trim().toLowerCase()) || '';
+  const vendorGstin = knownVendor ? gstinOf(masters?.gstin, knownVendor) : gstinProblem(newGstin) ? '' : cleanGstin(newGstin);
   // Save a valid PAN for a new supplier as soon as it is typed, so the TDS shown below uses it.
   useEffect(() => {
     if (!newSupplier || panCheck.status !== 'valid' || !selectedCompany) return;
@@ -517,6 +524,10 @@ export const AddBillPage: React.FC = () => {
     const g = parseFloat(gst) || 0;
     if (g < 0 || g >= numAmt) {
       error('GST', 'GST must be less than the bill amount.');
+      return;
+    }
+    if (!knownVendor && gstinProblem(newGstin)) {
+      error('Check the GST number', gstinProblem(newGstin));
       return;
     }
     if (tdsOn) {
@@ -581,6 +592,8 @@ export const AddBillPage: React.FC = () => {
                   icon={<User className="w-4 h-4" />}
                   required
                 />
+                {masters && <PartyGstin company={selectedCompany} party={knownVendor || vendor.trim()} exists={!!knownVendor} saved={vendorGstin}
+                  value={newGstin} onChange={setNewGstin} onSaved={() => queryClient.invalidateQueries({ queryKey: ['masters'] })} />}
                 {touched.vendor && !vendor.trim() && (
                   <p className="text-2xs text-error flex items-center gap-1 mt-1">
                     <AlertCircle className="w-3 h-3" /> Supplier / Vendor Name is required.
@@ -888,6 +901,12 @@ export const AddBillPage: React.FC = () => {
                 <span className="text-text-muted">Company:</span>
                 <span className="font-bold text-text">{selectedCompany}</span>
               </div>
+              {vendor.trim() && (
+                <div className="flex justify-between items-center gap-3 text-xs" data-testid="preview-gstin">
+                  <span className="text-text-muted">Supplier GST number:</span>
+                  <span className={vendorGstin ? 'font-mono font-bold text-text' : 'text-text-muted'}>{vendorGstin || 'Not added'}</span>
+                </div>
+              )}
               <div className="flex justify-between items-center text-xs">
                 <span className="text-text-muted">Voucher Date:</span>
                 <span className="font-semibold text-text">{date || 'N/A'}</span>

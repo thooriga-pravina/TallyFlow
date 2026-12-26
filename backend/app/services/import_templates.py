@@ -1,4 +1,4 @@
-"""The Excel templates for importing bills and invoices (one row per line of a bill / invoice).
+"""The Excel templates for importing bills and invoices (one row per line of a bill / invoice), payments and receipts (one row each).
 
 The same column lists are used to read an uploaded file (services/excel_import.py), so the template and the
 reader can never disagree. A template made for a company has that company's suppliers / customers, ledgers and
@@ -37,6 +37,8 @@ BILL_COLS: List[Tuple[str, str, int, str, str]] = [
     ("tds_rate", "TDS rate % (rates in force only)", 14, "opt", "Only for sections marked 'rate in force' on the TDS sections sheet."),
     ("tds_reason", "Why TDS does not apply", 30, "opt", "Needed when TDS is Not applicable, e.g. 'Goods purchase, below Rs. 50 lakh'."),
     ("line_total", "Line total (worked out)", 15, "calc", "Amount + GST, filled by the formula. Not imported; for checking against the bill."),
+    # added later, so it sits last: files filled in the earlier template are still read
+    ("gstin", "Supplier GST number", 22, "opt", "The supplier's 15-character GST number (GSTIN). Saved on the supplier in Tally if it has none. Fill it on the bill's first line."),
 ]
 INVOICE_COLS: List[Tuple[str, str, int, str, str]] = [
     ("date", "Invoice date", 13, "req", "Date of the invoice, e.g. 02-12-2026. Same for every line of one invoice."),
@@ -53,11 +55,36 @@ INVOICE_COLS: List[Tuple[str, str, int, str, str]] = [
     ("line_total", "Line total (worked out)", 15, "calc", "Amount + GST, filled by the formula. Not imported."),
     # added later, so it sits last: files filled in the earlier template are still read
     ("ledger_group", "Tally group (new sales ledger)", 22, "opt", "Only for a sales ledger not yet in Tally: Sales Accounts, Direct Incomes or Indirect Incomes. Empty = Sales Accounts."),
+    ("gstin", "Customer GST number", 22, "opt", "The customer's 15-character GST number (GSTIN). Saved on the customer in Tally if it has none."),
 ]
 INCOME_GROUPS = ["Sales Accounts", "Direct Incomes", "Indirect Incomes"]
-ADDED_LATER = {"ledger_group"}      # a file without these columns is still accepted
-COLS = {"bill": BILL_COLS, "invoice": INVOICE_COLS}
-SHEET = {"bill": "Bills", "invoice": "Invoices"}
+MODES = ["Cash", "UPI", "Cheque", "NEFT"]
+_MONEY_TAIL = [
+    ("mode", "Paid by", 12, "req", "Cash, UPI, Cheque or NEFT (also for RTGS)."),
+    ("bank_account", "Bank account", 26, "opt", "The bank ledger in Tally. Needed unless paid by Cash."),
+    ("instrument_ref", "UTR / cheque no", 20, "opt", "UPI: the 12-character UTR. NEFT: the bank reference. Cheque: the cheque number. Not for Cash."),
+    ("instrument_date", "Cheque date", 13, "opt", "Only for a cheque, e.g. 02-12-2026."),
+]
+PAYMENT_COLS: List[Tuple[str, str, int, str, str]] = [
+    ("date", "Payment date", 13, "req", "The day the money was paid, e.g. 02-12-2026."),
+    ("party", "Supplier name", 30, "req", "The supplier ledger in Tally."),
+    ("ref", "Bill / invoice no", 18, "req", "The unpaid bill this pays. Advance payments are not allowed."),
+    ("amount", "Amount paid (Rs.)", 16, "req", "Not more than what is left to pay on the bill."),
+    *_MONEY_TAIL,
+]
+RECEIPT_COLS: List[Tuple[str, str, int, str, str]] = [
+    ("date", "Receipt date", 13, "req", "The day the money came in, e.g. 02-12-2026."),
+    ("party", "Customer name", 30, "req", "The customer ledger in Tally."),
+    ("ref", "Invoice no", 20, "opt", "The invoice this money is for. Empty = advance / on account."),
+    ("amount", "Amount received (Rs.)", 16, "req", "The money actually received."),
+    *_MONEY_TAIL,
+    ("tds_amount", "TDS deducted by customer (Rs.)", 16, "opt", "Only if the customer kept TDS back."),
+    ("writeoff_amount", "Small amount written off (Rs.)", 16, "opt", "A last small difference you are not collecting."),
+    ("roundoff_amount", "Extra paise rounded off (Rs.)", 16, "opt", "A few paise the customer paid above the invoice."),
+]
+ADDED_LATER = {"ledger_group", "gstin"}      # a file without these columns is still accepted
+COLS = {"bill": BILL_COLS, "invoice": INVOICE_COLS, "payment": PAYMENT_COLS, "receipt": RECEIPT_COLS}
+SHEET = {"bill": "Bills", "invoice": "Invoices", "payment": "Payments", "receipt": "Receipts"}
 ROWS = 500
 
 HEAD = PatternFill("solid", fgColor="1F4E79")
@@ -137,10 +164,10 @@ def _how(ws, kind: str) -> None:
             "- See the 'Example' sheet."]
     if kind == "bill":
         tips.insert(1, "- TDS is worked out by TallyFlow from the section, the PAN and the year's total, as on Add Bill. You do not type the TDS amount.")
-        tips.insert(2, "- Payments are not in this file: pay bills from TallyFlow as usual.")
+        tips.insert(2, "- Payments are not in this file: use the Payment template.")
     else:
         tips.insert(1, "- Invoice numbers you type must not already be in Tally. Empty = TallyFlow numbers them in order when posting.")
-        tips.insert(2, "- Money received is not in this file: record receipts in TallyFlow as usual.")
+        tips.insert(2, "- Money received is not in this file: use the Receipt template.")
     for t in tips:
         ws.append([t])
     ws.column_dimensions["A"].width = 34
@@ -168,10 +195,57 @@ EXAMPLE_INVOICES = [
 ]
 
 
+def _build_money(kind: str, parties: Sequence[str], banks: Sequence[str], company: str) -> bytes:
+    """The payment / receipt template: one row is one voucher."""
+    wb = Workbook()
+    how = wb.active
+    how.title = "How to fill"
+    other = "Pay Bill" if kind == "payment" else "Receive Payment"
+    lines = [f"TallyFlow - {kind.title()} import template"] + ([f"Made for: {company}"] if company else []) + [
+        f"Fill one row for each {kind} on the '{SHEET[kind]}' sheet. Columns with a red heading must be filled.",
+        "Upload it in TallyFlow (Import from Excel). Every row is checked first; nothing goes to Tally until you press Post.",
+        f"A {kind} already in Tally is not posted twice. The same rules as the {other} screen apply.",
+        "Do not change the column headings or their order. At most 500 rows per file.", ""]
+    for t in lines:
+        how.append([t])
+    how["A1"].font = Font(bold=True, size=14)
+    for _k, h, _w, t, note in COLS[kind]:
+        how.append([h + (" (must fill)" if t == "req" else ""), note])
+        how.cell(row=how.max_row, column=1).font = Font(bold=True, color="C00000" if t == "req" else "000000")
+    how.column_dimensions["A"].width = 36
+    how.column_dimensions["B"].width = 100
+    ws = wb.create_sheet(SHEET[kind])
+    _header(ws, kind)
+    last = ROWS + 1
+    for r in range(2, last + 1):
+        ws[f"A{r}"].number_format = "DD-MM-YYYY"
+        ws[f"{_col(kind, 'instrument_date')}{r}"].number_format = "DD-MM-YYYY"
+        ws[f"{_col(kind, 'amount')}{r}"].number_format = "#,##0.00"
+        ws[f"{_col(kind, 'instrument_ref')}{r}"].number_format = "@"   # a 12-digit UTR stays as typed
+    lists = wb.create_sheet("Lists")
+    columns = {"A": MODES, "B": sorted(set(banks), key=str.lower), "C": sorted(set(parties), key=str.lower)}
+    for col, values in columns.items():
+        for i, v in enumerate(values, start=1):
+            lists[f"{col}{i}"] = v
+    lists.sheet_state = "hidden"
+    for key, col, strict in (("mode", "A", True), ("bank_account", "B", False), ("party", "C", False)):
+        if columns[col]:
+            v = DataValidation(type="list", formula1=f"=Lists!${col}$1:${col}${len(columns[col])}", allow_blank=True, showErrorMessage=True,
+                               errorTitle="Check", error="Choose from the list.", errorStyle="stop" if strict else "warning")
+            ws.add_data_validation(v)
+            v.add(f"{_col(kind, key)}2:{_col(kind, key)}{last}")
+    wb.active = 1
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def build(kind: str, sections: Sequence[Dict[str, Any]] = (), parties: Sequence[str] = (), ledgers: Sequence[str] = (),
           groups: Sequence[str] = (), company: str = "") -> bytes:
     """The template as .xlsx bytes. `sections`: TDS rows (schedule, serial, category, rate_type, rate, no_pan_rate, threshold_text,
     tally_ledger); `parties` / `ledgers` / `groups`: the company's names for the drop-downs (other names can still be typed)."""
+    if kind in ("payment", "receipt"):
+        return _build_money(kind, parties, ledgers, company)
     wb = Workbook()
     how = wb.active
     how.title = "How to fill"

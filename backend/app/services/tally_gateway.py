@@ -629,6 +629,18 @@ def set_supplier_pan_transaction(company: str, supplier: str, pan: str) -> Tuple
     return execute_tally_write(_call)
 
 
+def set_party_gstin_transaction(company: str, party: str, gstin: str, only_if_missing: bool = False) -> Tuple[bool, str]:
+    """Save a vendor's / customer's GST number on the Tally ledger. (ok, reason when not)."""
+    def _call():
+        from src.tally_service import set_ledger_gstin
+        res = set_ledger_gstin(company, party, gstin, host=_tally_host(), port=_tally_port(), only_if_missing=only_if_missing)
+        ok = bool(res.get("success") or (res.get("errors") == 0 and (res.get("altered") or 0) > 0))
+        return ok, "" if ok else (res.get("line_error") or "Tally did not accept it")
+    out = execute_tally_write(_call)
+    _forget_company_reads(company)
+    return out
+
+
 def create_group_transaction(company: str, group_name: str, parent_group: str, username: str, role: str = "admin") -> bool:
     def _call():
         res = ensure_tally_group(

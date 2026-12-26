@@ -104,9 +104,11 @@ def classify(v: Dict[str, Any], party_set: set) -> Optional[Dict[str, Any]]:
 
 
 def compute(company: str, vouchers: Iterable[Dict[str, Any]], parties: Iterable[str], date_from: str, date_to: str,
-            missing_split: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+            missing_split: Optional[List[Dict[str, Any]]] = None,
+            gstins: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """`vouchers` as tally_service.get_gst_vouchers returns them; `parties` are the supplier and customer ledgers."""
     party_set = {p.strip().lower() for p in parties if p}
+    numbers = {n.strip().lower(): g for n, g in (gstins or {}).items()}   # GST number of each party ledger
     months: Dict[str, Dict[str, Dict[str, float]]] = defaultdict(lambda: {"output": _empty(), "input": _empty()})
     by_rate: Dict[tuple, Dict[str, float]] = defaultdict(lambda: {"taxable": 0.0, "CGST": 0.0, "SGST": 0.0, "IGST": 0.0, "count": 0})
     rows: List[Dict[str, Any]] = []
@@ -132,6 +134,7 @@ def compute(company: str, vouchers: Iterable[Dict[str, Any]], parties: Iterable[
             by_rate[key][h] += sign * heads[h]
         by_rate[key]["count"] += 1
         row = {"date": v["date"], "type": v.get("type"), "number": v.get("number"), "ref": v.get("ref") or "", "party": party,
+               "gstin": numbers.get((party or "").strip().lower(), ""),
                "side": side, "return": is_cn or is_dn, "taxable": _r(sign * taxable), "CGST": _r(sign * heads["CGST"]),
                "SGST": _r(sign * heads["SGST"]), "IGST": _r(sign * heads["IGST"]), "gst": _r(sign * total), "rate": rate}
         rows.append(row)
@@ -180,14 +183,14 @@ def to_xlsx(rep: Dict[str, Any]) -> bytes:
                    t["input_heads"]["CGST"], t["input_heads"]["SGST"], t["input_heads"]["IGST"], t["input"], t["net"]])
     rates = [["Sales (output)" if r["side"] == "output" else "Purchases (input)", f"{r['rate']}%" if r["rate"] is not None else "unknown",
               r["count"], r["taxable"], r["CGST"], r["SGST"], r["IGST"], r["gst"]] for r in rep["by_rate"]]
-    vch = [[xl.dmy(r["date"]), r["type"], r["number"], r["ref"], r["party"], "Output" if r["side"] == "output" else "Input",
+    vch = [[xl.dmy(r["date"]), r["type"], r["number"], r["ref"], r["party"], r["gstin"], "Output" if r["side"] == "output" else "Input",
             r["taxable"], r["CGST"], r["SGST"], r["IGST"], r["gst"], f"{r['rate']}%" if r["rate"] is not None else ""] for r in rep["vouchers"]]
     sheets = [
         ("By month", ["Month", "Output CGST", "Output SGST", "Output IGST", "Output total", "Input CGST", "Input SGST", "Input IGST", "Input total",
                       "Net (output - input)"], months, [2, 3, 4, 5, 6, 7, 8, 9, 10], [10, 14, 14, 14, 14, 14, 14, 14, 14, 18]),
         ("By rate", ["Side", "Rate", "Vouchers", "Taxable value", "CGST", "SGST", "IGST", "GST"], rates, [4, 5, 6, 7, 8], [18, 10, 10, 16, 14, 14, 14, 14]),
-        ("Vouchers", ["Date", "Type", "Vch no", "Reference", "Party", "Side", "Taxable value", "CGST", "SGST", "IGST", "GST", "Rate"], vch,
-         [7, 8, 9, 10, 11], [12, 14, 10, 16, 28, 8, 16, 12, 12, 12, 12, 8]),
+        ("Vouchers", ["Date", "Type", "Vch no", "Reference", "Party", "GSTIN", "Side", "Taxable value", "CGST", "SGST", "IGST", "GST", "Rate"], vch,
+         [8, 9, 10, 11, 12], [12, 14, 10, 16, 28, 20, 8, 16, 12, 12, 12, 12, 8]),
     ]
     if rep["checks"]:
         sheets.append(("To check", ["Date", "Party", "What to check"], [[xl.dmy(c.get("date") or ""), c.get("party") or "", c["text"]] for c in rep["checks"]],

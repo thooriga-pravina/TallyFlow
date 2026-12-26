@@ -28,7 +28,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.models import PendingEntry, User
-from backend.app.services import bill_gst, tally_gateway
+from backend.app.services import bill_gst, gstin, tally_gateway
 from src import tally_connection
 from src.audit_service import log_activity
 
@@ -446,6 +446,11 @@ def _mark_posted(db: Session, entry: PendingEntry, actor: User, msg: str) -> Non
                                          vch_type=getattr(rec, "vch_type", None), vch_no=getattr(rec, "vch_no", None))
             except Exception:
                 db.rollback()
+            p = payload_of(entry)
+            note = gstin.save_after_posting(entry.company, p.get("vendor", ""), p.get("party_gstin"))
+            if note:
+                entry.result_message = f"{msg}{note}"
+                db.commit()
     saved_at = entry.created_at.strftime("%d-%m-%Y %H:%M") if entry.created_at else "?"
     _audit(actor.username, actor.role, "OFFLINE_POSTED", entry,
            f"Posted to Tally (saved offline by {entry.created_by} at {saved_at}): "

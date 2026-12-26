@@ -388,7 +388,7 @@ def gst_summary(
     for e in db.query(TdsEntry).filter(TdsEntry.company == company, TdsEntry.status == "posted").all():
         if (e.gst_amount or 0) > 0.004 and d_from <= (e.bill_date or "") <= d_to and (e.invoice_no or "").strip().lower() not in with_gst_lines                 and f"{k(e.supplier)}|{k(e.invoice_no)}" not in fixed:
             missing.append({"ref": e.invoice_no, "supplier": e.supplier, "date": e.bill_date, "gst": float(e.gst_amount)})
-    rep = gs.compute(company, vouchers, parties, d_from, d_to, missing)
+    rep = gs.compute(company, vouchers, parties, d_from, d_to, missing, m.get("gstin"))
     if format == "xlsx":
         name = "".join(c if c.isalnum() or c in "._-" else "_" for c in f"GST_summary_{company}_{d_from}_{d_to}.xlsx")
         return Response(gs.to_xlsx(rep), media_type=_MEDIA["xlsx"], headers={"Content-Disposition": f'attachment; filename="{name}"'})

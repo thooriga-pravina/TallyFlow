@@ -337,6 +337,7 @@ def invoice_setup(
         "next_invoice_no": invoices.next_number(db, company, d, refs),
         "prefix": invoices.get_prefix(db, company),
         "customers": customers,
+        "gstin": {n: g for n, g in (m.get("gstin") or {}).items() if n in customers},
         "customer_groups": list(m.get("debtor_groups") or ["Sundry Debtors"]),
         "group_of_customer": {n: (m.get("ledger_details") or {}).get(n, {}).get("parent") or "" for n in customers},
         "income_ledgers": list(m.get("income_ledgers") or []),

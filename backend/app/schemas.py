@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime
 from typing import List, Optional, Any, Dict
 from pydantic import BaseModel, Field, EmailStr, field_validator, model_validator
+from backend.app.services.gstin import clean as gstin_clean
 
 
 # ==============================================================================
@@ -137,6 +138,7 @@ class MastersResponse(BaseModel):
     duties_and_taxes: List[str] = Field(default_factory=list)
     debit_ledgers: List[DebitLedgerItem] = Field(default_factory=list)
     as_of: Optional[str] = None  # set when Tally is offline: last copy seen at this time
+    gstin: Dict[str, str] = {}  # GST number of each ledger that has one
 
 
 class BankCreateRequest(BaseModel):
@@ -148,6 +150,17 @@ class LedgerCreateRequest(BaseModel):
     company: str
     ledger_name: str = Field(..., min_length=2, max_length=100)
     parent_group: str = Field(..., min_length=2, max_length=100)
+
+
+class GstinRequest(BaseModel):
+    company: str
+    party: str = Field(..., min_length=1, description="Vendor or customer ledger")
+    gstin: str = Field("", description="Empty removes the number")
+
+    @field_validator("gstin")
+    @classmethod
+    def _gstin(cls, v):
+        return gstin_clean(v)
 
 
 class GroupCreateRequest(BaseModel):
@@ -271,6 +284,12 @@ class BillCreateRequest(BaseModel):
     tds: Optional[TdsChoice] = Field(default=None, description="Required when TDS is switched on for the company")
     lines: Optional[List[BillLine]] = Field(default=None, description="Several items / GST rates; amount, gst_amount, item and group then come from them")
     vendor_group: Optional[str] = Field(default=None, description="Group for a NEW supplier (inside Sundry Creditors); an existing supplier keeps its group")
+    party_gstin: str = Field(default="", description="GST number of a NEW supplier, saved on the ledger after posting")
+
+    @field_validator("party_gstin")
+    @classmethod
+    def _gstin(cls, v):
+        return gstin_clean(v)
 
     @model_validator(mode="before")
     @classmethod

@@ -503,7 +503,7 @@ def test_a_date_before_the_books_begin_is_flagged_before_anything_is_posted(clie
 
 def test_the_invoice_file_has_a_tally_group_and_an_older_file_without_it_is_still_read():
     heads = tpl.headings("invoice")
-    assert heads[-1] == "Tally group (new sales ledger)"
+    assert heads[-2:] == ["Tally group (new sales ledger)", "Customer GST number"]
     row = inv(date(2026, 12, 2), "Asha Stores", None, "Sales", 100)
     wb = load_workbook(io.BytesIO(xlsx("invoice", [row])))
     wb["Invoices"].delete_cols(len(heads))                      # a file made before the column existed

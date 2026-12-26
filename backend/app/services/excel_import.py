@@ -23,15 +23,19 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.models import AppSetting, GstPayment, ImportBatch, ImportDoc, PendingEntry, TdsDeposit, TdsSection, User
+from backend.app.services import import_money as money_import
+from backend.app.services import gstin as gstin_check
 from backend.app.services import import_templates as tpl
 from backend.app.services import tally_gateway
 
 MAX_ROWS = 500
 STD_RATES = (0, 0.25, 3, 5, 12, 18, 28, 40)
-PERMISSION = {"bill": "add_bill", "invoice": "add_invoice"}
-WORD = {"bill": "bill", "invoice": "invoice"}
-EDITABLE = {"bill": {"date", "party", "ref", "gst_kind", "credit_days", "tds", "lines"},
-            "invoice": {"date", "party", "ref", "gst_kind", "credit_days", "customer_group", "lines"}}
+PERMISSION = {"bill": "add_bill", "invoice": "add_invoice", "payment": "pay_bill", "receipt": "receive_payment"}
+WORD = {"bill": "bill", "invoice": "invoice", "payment": "payment", "receipt": "receipt"}
+EDITABLE = {"bill": {"date", "party", "ref", "gst_kind", "credit_days", "tds", "lines", "gstin"},
+            "invoice": {"date", "party", "ref", "gst_kind", "credit_days", "customer_group", "lines", "gstin"},
+            "payment": money_import.EDITABLE, "receipt": money_import.EDITABLE | money_import.RECEIPT_EXTRA}
+SUPPLIER_KINDS = ("bill", "payment")
 
 
 def _err(code: int, msg: str) -> HTTPException:
@@ -139,8 +143,8 @@ def read_rows(content: bytes, kind: str) -> List[Dict[str, Any]]:
         raise _err(422, "This is not an Excel file TallyFlow can read. Save it as .xlsx (Excel Workbook) and upload again.")
     sheet = tpl.SHEET[kind]
     if sheet not in wb.sheetnames:
-        other = "Invoices" if kind == "bill" else "Bills"
-        hint = f" This looks like the {other.lower()[:-1]} template." if other in wb.sheetnames else ""
+        other = next((s for s in tpl.SHEET.values() if s in wb.sheetnames), "")
+        hint = f" This looks like the {other.lower()[:-1]} template." if other else ""
         raise _err(422, f"The file has no '{sheet}' sheet. Use the {WORD[kind]} template from TallyFlow.{hint}")
     ws = wb[sheet]
     cols = tpl.COLS[kind]
@@ -169,9 +173,11 @@ def read_rows(content: bytes, kind: str) -> List[Dict[str, Any]]:
 
 def group_docs(kind: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One dict per bill / invoice: the document's own fields (from its first row) and its lines."""
+    if kind in money_import.KINDS:
+        return [_money_data(kind, r) for r in rows]
     docs: Dict[str, Dict[str, Any]] = {}
     order: List[str] = []
-    head_fields = ["date", "party", "ref", "gst_kind", "credit_days"] + (["tds", "tds_section", "tds_rate", "tds_reason"] if kind == "bill" else ["customer_group"])
+    head_fields = ["date", "party", "ref", "gst_kind", "credit_days"] + (["tds", "tds_section", "tds_rate", "tds_reason"] if kind == "bill" else ["customer_group"]) + ["gstin"]
     for r in rows:
         if kind == "bill":
             key = f"{_key(r.get('party'))}|{_ref_key(r.get('ref'))}" if (_norm(r.get("party")) and _norm(r.get("ref"))) else f"row{r['_row']}"
@@ -210,7 +216,7 @@ def _doc_data(kind: str, d: Dict[str, Any]) -> Dict[str, Any]:
         notes.append(f"Row {d['rows'][0]}: {why}.")
     out: Dict[str, Any] = {"date": iso, "party": _norm(raw.get("party")), "ref": _norm(raw.get("ref")), "gst_kind": kindv,
                            "gst_kind_given": bool(_norm(raw.get("gst_kind"))), "credit_days": days, "lines": [],
-                           "read_notes": notes, "date_doubt": doubt}
+                           "read_notes": notes, "date_doubt": doubt, "gstin": "".join(_norm(raw.get("gstin")).split()).upper()}
     for r in d["lines_raw"]:
         amt, why_a = parse_amount(r.get("amount"))
         rate, why_r = parse_amount(r.get("gst_rate"))
@@ -238,6 +244,32 @@ def _doc_data(kind: str, d: Dict[str, Any]) -> Dict[str, Any]:
     else:
         out["customer_group"] = _norm(raw.get("customer_group")) or "Sundry Debtors"
     return out
+
+
+def _money_data(kind: str, r: Dict[str, Any]) -> Dict[str, Any]:
+    """One row = one payment / receipt. `lines` keeps the row number and amount, as the rest of the import expects."""
+    n, notes = r["_row"], []
+    iso, doubt, why = parse_date(r.get("date"))
+    if why:
+        notes.append(f"Row {n}: {why}.")
+    idate, idoubt, why = parse_date(r.get("instrument_date"))
+    if why:
+        notes.append(f"Row {n}: cheque date: {why}.")
+    amounts = {}
+    for k in ["amount"] + (sorted(money_import.RECEIPT_EXTRA) if kind == "receipt" else []):
+        amounts[k], why = parse_amount(r.get(k))
+        if why:
+            notes.append(f"Row {n}: {why}.")
+        elif k != "amount" and (amounts[k] or 0) < 0:
+            notes.append(f"Row {n}: {k.split('_')[0]} cannot be less than 0.")
+    ref = r.get("instrument_ref")
+    if isinstance(ref, float) and ref.is_integer():
+        ref = int(ref)
+    if r.get("mode") and not money_import.mode_of(r.get("mode")):
+        notes.append(f"Row {n}: '{_norm(r.get('mode'))}' is not Cash, UPI, Cheque or NEFT.")
+    return {"date": iso, "party": _norm(r.get("party")), "ref": _norm(r.get("ref")), "mode": money_import.mode_of(r.get("mode")),
+            "bank_account": _norm(r.get("bank_account")), "instrument_ref": _norm(ref), "instrument_date": idate,
+            **amounts, "lines": [{"row": n, "amount": amounts["amount"]}], "read_notes": notes, "date_doubt": doubt or idoubt}
 
 
 # ----------------------------------------------------------------------------- checking
@@ -269,7 +301,8 @@ class Context:
             raise
         if company not in (tally_gateway.fetch_open_companies() or [company]):
             raise _err(409, f"Company '{company}' is not open in Tally Prime. Open it in Tally and try again.")
-        self.parties = list(m.get("vendors" if kind == "bill" else "customers") or [])
+        self.parties = list(m.get("vendors" if kind in SUPPLIER_KINDS else "customers") or [])
+        self.gstins = {_key(n): g for n, g in (m.get("gstin") or {}).items()}
         self.by_lower = {p.strip().lower(): p for p in self.parties}
         self.ledgers = {x.strip().lower(): x for x in (m.get("income_ledgers") or [])}
         self.income_groups = {x.strip().lower(): x for x in (m.get("income_groups") or tpl.INCOME_GROUPS)}
@@ -285,7 +318,7 @@ class Context:
                 for v, txs in (tally_gateway.fetch_supplier_transactions(company, names) or {}).items():
                     self.tally_refs[v.strip().lower()] = {_ref_key(r) for t in txs if float(t.get("bill_amount") or 0) > 0
                                                           for r in [t.get("ref")] + [a.get("name") for a in t.get("allocations") or []] if r}
-        else:
+        elif kind == "invoice":
             from backend.app.services import invoices
             if self.parties:
                 self.invoice_refs = {_ref_key(r) for r in invoices.invoice_refs(tally_gateway.fetch_customer_transactions(company, self.parties))}
@@ -297,6 +330,8 @@ class Context:
         self.edu = tally_is_edu(db, company)
         self.books_from = tally_gateway.fetch_books_from(company)      # Tally refuses a date before this ('Out of Range')
         self.gst_paid = {g.month for g in db.query(GstPayment).all() if g.company.strip().lower() == low}
+        if kind in money_import.KINDS:
+            money_import.load(self, docs)
 
     def resolve(self, name: Any) -> Tuple[str, str]:
         """(the Tally name, how it was found: 'exact' / 'memory' / ''); '' when not in Tally."""
@@ -429,6 +464,10 @@ def check_doc(ctx: Context, data: Dict[str, Any], others: List[Dict[str, Any]], 
     if ctx.edu and data.get("date") and not _edu_day_ok(data["date"]):
         C(f"Date {data['date'][8:10]}-{data['date'][5:7]}-{data['date'][:4]}: Tally was in Educational mode last time, which accepts only "
           "the 1st, 2nd and 31st. If it still is, this will be refused (one is tried; the others wait).")
+    if kind in money_import.KINDS:
+        preview: Dict[str, Any] = totals(kind, data)
+        money_import.check(ctx, data, others, P, C, I, preview)
+        return _label(msgs), msgs, preview
     lines = data.get("lines") or []
     if not lines:
         P(f"The {word} has no lines.")
@@ -469,9 +508,39 @@ def check_doc(ctx: Context, data: Dict[str, Any], others: List[Dict[str, Any]], 
     else:
         _check_invoice(ctx, data, others, accept_new, P, C, N, I, preview)
 
+    _check_gstin(ctx, data, others, P, C, I, preview)
+    return _label(msgs), msgs, preview
+
+
+def _label(msgs: List[Dict[str, str]]) -> str:
     levels = {m["level"] for m in msgs}
-    label = "problem" if "problem" in levels else "new" if "new" in levels else "check" if "check" in levels else "ready"
-    return label, msgs, preview
+    return "problem" if "problem" in levels else "new" if "new" in levels else "check" if "check" in levels else "ready"
+
+
+def _check_gstin(ctx: Context, data, others, P, C, I, preview) -> None:
+    typed = data.get("gstin") or ""
+    name = ctx.resolve(data.get("party"))[0]
+    have = ctx.gstins.get(_key(name), "") if name else ""
+    if have:
+        preview["gstin"] = have
+    if not typed:
+        return
+    who = "supplier" if ctx.kind == "bill" else "customer"
+    try:
+        number = gstin_check.clean(typed)
+    except ValueError as exc:
+        P(f"GST number '{typed}': {exc}")
+        return
+    party = _key(name or data.get("party"))
+    other = next((o.get("gstin") for o in others if o.get("gstin") and o["gstin"] != number
+                  and _key(ctx.resolve(o.get("party"))[0] or o.get("party")) == party), "")
+    if other:
+        P(f"This file gives {data.get('party')} two GST numbers ({other} and {number}). Correct one with Edit.")
+    elif have and have != number:
+        C(f"Tally already has GST number {have} for this {who}; it stays. Change it on the Add {ctx.kind.title()} screen if {number} is right.")
+    elif not have:
+        preview["gstin"] = number
+        I(f"GST number {number} will be saved on the {who} in Tally.")
 
 
 def _new_name(ctx: Context, kind: str, name: str, what: str, N, C, I, preview) -> bool:
@@ -628,7 +697,7 @@ def _party_match_key(ctx: Context, doc_data: Dict[str, Any]) -> str:
 def _duplicate_in_batch_msg(ctx: Context, kind: str, target_data: Dict[str, Any], others: List[Tuple[ImportDoc, Dict[str, Any]]]) -> str:
     ref = target_data.get("ref") or ""
     ref_k = _ref_key(ref)
-    if not ref_k:
+    if not ref_k and kind not in money_import.KINDS:
         return ""
     if kind == "invoice":
         dups = [(o, od) for o, od in others if _ref_key(od.get("ref")) == ref_k]
@@ -640,6 +709,10 @@ def _duplicate_in_batch_msg(ctx: Context, kind: str, target_data: Dict[str, Any]
     p_key = _party_match_key(ctx, target_data)
     if not p_key:
         return ""
+    if kind in money_import.KINDS:
+        rows = [str(r) for o, od in others if money_import.same_entry(target_data, od, p_key, _party_match_key(ctx, od))
+                for r in json.loads(o.rows or "[]")]
+        return f"The same {kind} is also on row {', '.join(rows)} of this file." if rows else ""
     dups = [(o, od) for o, od in others if _ref_key(od.get("ref")) == ref_k and _party_match_key(ctx, od) == p_key]
     if not dups:
         return ""
@@ -656,15 +729,19 @@ def check_batch(db: Session, batch: ImportBatch, only: Optional[int] = None) -> 
     datas = {d.id: json.loads(d.data) for d in docs}
     ctx = Context(db, batch.company, batch.kind, list(datas.values()), batch.id)
     active = [(o, datas[o.id]) for o in docs if o.status not in ("skipped", "undone")]
+    going: List[Dict[str, Any]] = []      # payments / receipts above this row that will be posted: they use up the bill
     for d in docs:
         if d.status not in ("waiting", "failed") or (only is not None and d.id != only):
             continue
-        earlier = [datas[o.id] for o in docs if o.seq < d.seq and o.include and o.status != "skipped"]
+        earlier = going if batch.kind in money_import.KINDS else \
+            [datas[o.id] for o in docs if o.seq < d.seq and o.include and o.status != "skipped"]
         label, msgs, preview = check_doc(ctx, datas[d.id], earlier, bool(d.accept_new))
         dup_msg = _duplicate_in_batch_msg(ctx, batch.kind, datas[d.id], [(o, od) for o, od in active if o.id != d.id])
         if dup_msg:
             label = "problem"
             msgs.append({"level": "problem", "text": dup_msg})
+        if batch.kind in money_import.KINDS and label != "problem" and d.include:
+            going.append(datas[d.id])
         d.label, d.messages = label, json.dumps(msgs)
         res = json.loads(d.result or "{}")
         res["preview"] = preview
@@ -738,7 +815,7 @@ def to_dict(db: Session, b: ImportBatch) -> Dict[str, Any]:
 
 def _party_groups(b: ImportBatch) -> List[str]:
     """The groups a new supplier / customer can be created in: those that exist in Tally (read cached; a default when offline)."""
-    default = ["Sundry Creditors" if b.kind == "bill" else "Sundry Debtors"]
+    default = ["Sundry Creditors" if b.kind in SUPPLIER_KINDS else "Sundry Debtors"]
     try:
         return list(tally_gateway.fetch_masters(b.company).get("creditor_groups" if b.kind == "bill" else "debtor_groups") or default)
     except Exception:  # noqa: BLE001
@@ -930,6 +1007,11 @@ def edit_doc(db: Session, user: User, b: ImportBatch, doc_id: int, changes: Dict
     if new:
         typed_party = data.get("party")
         data.update(new)
+        if b.kind in money_import.KINDS:
+            if "amount" in new:
+                data["lines"][0]["amount"] = new["amount"]
+        elif "gstin" in new:
+            data["gstin"] = "".join(str(new["gstin"] or "").split()).upper()
         data["read_notes"], data["date_doubt"] = [], ""            # the user has looked at it: what was typed now stands
         if "gst_kind" in new:
             data["gst_kind_given"] = bool(new["gst_kind"])
@@ -937,7 +1019,7 @@ def edit_doc(db: Session, user: User, b: ImportBatch, doc_id: int, changes: Dict
             remember(db, b.company, b.kind, typed_party, new["party"])
         d.data = json.dumps(data)
     db.commit()
-    check_batch(db, b, only=None if ("party" in new or "ref" in new or "date" in new or "include" in changes) else d.id)
+    check_batch(db, b, only=None if (b.kind in money_import.KINDS or "gstin" in new or "party" in new or "ref" in new or "date" in new or "include" in changes) else d.id)
     _audit(user, "IMPORT_ROW_EDITED", b.company, b.id, f"Import {b.id}: {WORD[b.kind]} on rows {', '.join(map(str, json.loads(d.rows)))} changed",
            old=json.loads(old), new={**data, **{k: changes[k] for k in ("include", "accept_new") if k in changes}})
 
@@ -953,6 +1035,7 @@ def _bill_request(b: ImportBatch, data: Dict[str, Any], ctx_tds_on: bool, db: Se
         "lines": [{"item": ln["item"], "group": ln.get("group") or "Fixed Assets", "amount": ln["amount"], "gst_rate": ln.get("gst_rate") or 0,
                    "gst_amount": ln.get("gst_amount")} for ln in data["lines"]],
         "gst_kind": data.get("gst_kind") or "intra",
+        "party_gstin": data.get("gstin") or "",
     }
     if data.get("credit_days") is not None:
         body["credit_days"] = data["credit_days"]
@@ -978,7 +1061,7 @@ def _invoice_request(b: ImportBatch, data: Dict[str, Any]) -> Any:
         "company": b.company, "customer": data.get("_tally_party") or data["party"],
         "customer_group": data.get("_new_group") or data.get("customer_group") or "Sundry Debtors",
         "invoice_no": data.get("ref") or "", "invoice_date": data["date"], "gst_kind": data.get("gst_kind") or "intra",
-        "credit_days": data.get("credit_days"),
+        "credit_days": data.get("credit_days"), "party_gstin": data.get("gstin") or "",
         "lines": [{"ledger": ln["ledger"], "group": ln.get("group") or "Sales Accounts", "description": ln.get("description") or "", "amount": ln["amount"], "gst_rate": ln.get("gst_rate") or 0}
                   for ln in data["lines"]],
     })
@@ -1025,7 +1108,10 @@ def post_some(db: Session, user: User, b: ImportBatch, limit: int = 5, retry_fai
                 data["_tally_party"] = name
             else:                                  # a new name the user allowed: its group
                 data["_new_group"] = ctx.decision("party", data.get("party")).get("group")
-            if b.kind == "bill":
+            if b.kind in money_import.KINDS:
+                out = money_import.post(db, user, ctx, b.company, data, name or data["party"])
+                res.update(ref=data.get("ref") or "On Account", party=name or data["party"])
+            elif b.kind == "bill":
                 from backend.app.routers.bills import post_bill
                 out = post_bill(db, user, _bill_request(b, data, ctx.tds_on, db))
                 res.update(ref=data["ref"], party=name or data["party"])
@@ -1087,6 +1173,8 @@ def undo(db: Session, user: User, b: ImportBatch, reason: str) -> Dict[str, Any]
                     if entry.status not in pending_queue.OPEN_STATUSES:
                         raise _err(409, "It was posted from Pending in the meantime; delete it from the statement.")
                     pending_queue.cancel_entry(db, entry, user)
+            elif b.kind in money_import.KINDS:
+                money_import.undo(db, user, b.kind, b.company, res.get("party") or data["party"], res.get("tally_id") or "", reason)
             elif b.kind == "bill":
                 _undo_bill(db, user, b.company, res.get("party") or data["party"], res.get("ref") or data["ref"], res.get("tally_id"), reason)
             else:
@@ -1148,6 +1236,7 @@ def _undo_bill(db: Session, user: User, company: str, vendor: str, ref: str, tag
 def result_xlsx(db: Session, b: ImportBatch) -> bytes:
     from backend.app.services import excel_export as xl
     out = to_dict(db, b)
+    money_kind = b.kind in money_import.KINDS
     status_text = {"posted": "Posted", "pending": "Saved in Pending (Tally offline)", "failed": "Not posted", "waiting": "Not posted yet",
                    "skipped": "Skipped", "undone": "Undone (deleted again)"}
     rows = []
@@ -1163,6 +1252,21 @@ def result_xlsx(db: Session, b: ImportBatch) -> bytes:
                          (res.get("ref") or data.get("ref") or "") if first else "", ln.get("item") or ln.get("ledger") or "",
                          float(ln.get("amount") or 0), float(ln.get("gst_rate") or 0), _line_gst(b.kind, ln),
                          st if first else "", (res.get("voucher_no") or "") if first else "", why if first else ""])
+    if money_kind:
+        rows = []
+        for d in out["docs"]:
+            data, res = d["data"], d["result"]
+            st = status_text.get(d["status"], d["status"])
+            if d["status"] == "waiting" and not d["postable"]:
+                st = "Skipped (unticked)" if not d["include"] else "Not posted: " + d["label"]
+            why = res.get("message") or "; ".join(m["text"] for m in d["messages"] if m["level"] in ("problem", "check"))
+            rows.append([d["rows"][0], xl.dmy(data.get("date") or ""), res.get("party") or data.get("party"), data.get("ref") or "On Account",
+                         float(data.get("amount") or 0), data.get("mode") or "", data.get("bank_account") or "", data.get("instrument_ref") or "",
+                         st, res.get("voucher_no") or "", why])
+        head = ["Row", "Date", "Supplier" if b.kind == "payment" else "Customer", "Bill no" if b.kind == "payment" else "Invoice no",
+                "Amount", "Paid by", "Bank account", "UTR / cheque no", "Status", "Tally voucher", "Reason / notes"]
+        return xl.workbook([f"Import result - {b.company}", f"{b.file_name} · {out['counts']['posted']} posted, {out['counts']['failed']} not posted"],
+                           [("Result", head, rows, [5], [6, 12, 28, 16, 14, 18, 22, 18, 22, 12, 80])])
     head = ["Row", "Date", "Supplier" if b.kind == "bill" else "Customer", "Bill no" if b.kind == "bill" else "Invoice no",
             "Item" if b.kind == "bill" else "Sales ledger", "Amount before GST", "GST %", "GST", "Status", "Tally voucher", "Reason / notes"]
     return xl.workbook([f"Import result - {b.company}", f"{b.file_name} · {out['counts']['posted']} posted, {out['counts']['failed']} not posted"],

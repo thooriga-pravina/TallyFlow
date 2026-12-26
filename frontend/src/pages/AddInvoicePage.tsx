@@ -16,12 +16,14 @@ import { MASTER_LEDGERS, masterGroupOf } from '../utils/masterLedgers';
 import { TypeOrPick } from '../components/Common/TypeOrPick';
 import { AttachmentPicker } from '../components/Attachments/AttachmentPicker';
 import { uploadFiles, useRefreshAttachments } from '../components/Attachments/attachments';
+import { PartyGstin } from '../components/Gst/PartyGstin';
+import { cleanGstin, gstinOf, gstinProblem } from '../utils/gstin';
 
 interface Setup {
   next_invoice_no: string; customers: string[]; customer_groups: string[]; income_ledgers: string[];
   gst_rates: number[]; credit_days: { default: number; suppliers: Record<string, number> };
   income_groups?: string[]; all_groups?: string[]; ledger_groups?: Record<string, string>; group_of_customer?: Record<string, string>;
-  prefix?: string; offline?: boolean; as_of?: string | null;
+  prefix?: string; offline?: boolean; as_of?: string | null; gstin?: Record<string, string>;
 }
 
 /** One line of the invoice. rate: '' = no GST, a preset ('18'), or 'custom' with customRate. */
@@ -60,6 +62,7 @@ export const AddInvoicePage: React.FC = () => {
   const [loaded, setLoaded] = useState(!editMode);
   const [date, setDate] = useState(today());
   const [customer, setCustomer] = useState('');
+  const [newGstin, setNewGstin] = useState('');   // GST number typed for a customer not yet in Tally
   const [listOpen, setListOpen] = useState(false);
   const [group, setGroup] = useState('');
   const [newGroup, setNewGroup] = useState('');
@@ -142,6 +145,7 @@ export const AddInvoicePage: React.FC = () => {
     const q = norm(customer);
     return (s?.customers || []).filter((c) => !q || norm(c).includes(q)).slice(0, 40);
   }, [s, customer]);
+  const customerGstin = existing ? gstinOf(s?.gstin, existing) : gstinProblem(newGstin) ? '' : cleanGstin(newGstin);
   const daysDefault = s ? (existing && s.credit_days.suppliers[existing] !== undefined ? s.credit_days.suppliers[existing] : s.credit_days.default) : 30;
   const days = creditDays.trim() === '' ? daysDefault : parseInt(creditDays, 10) || 0;
   const due = (() => {
@@ -179,6 +183,7 @@ export const AddInvoicePage: React.FC = () => {
     const p: string[] = [];
     if (!customer.trim()) p.push('Enter the customer.');
     if (isNew && !finalGroup && !editMode) p.push('Choose a group for the new customer.');
+    if (isNew && !editMode && gstinProblem(newGstin)) p.push(gstinProblem(newGstin));
     if (ownNo && !invoiceNo.trim() && !editMode) p.push('Type the invoice number, or use the automatic one.');
     lines.forEach((l, i) => {
       const n = lines.length > 1 ? ` (line ${i + 1})` : '';
@@ -195,7 +200,7 @@ export const AddInvoicePage: React.FC = () => {
       }
     });
     return p;
-  }, [customer, isNew, finalGroup, ownNo, invoiceNo, lines, editMode, s]);
+  }, [customer, isNew, finalGroup, ownNo, invoiceNo, lines, editMode, s, newGstin]);
 
   const figuresOf = (l: Line) => figures[lines.indexOf(l)];
   const save = useMutation({
@@ -212,6 +217,7 @@ export const AddInvoicePage: React.FC = () => {
       if (files.length && uploaded.current?.key !== key) uploaded.current = { key, ids: await uploadFiles(company, files) };
       return (await api.post('/customers/invoices', {
         ...body, attachment_ids: files.length ? uploaded.current?.ids ?? [] : [], company, customer: existing || customer, customer_group: finalGroup || 'Sundry Debtors', invoice_no: ownNo ? invoiceNo.trim() : '',
+        ...(existing || !cleanGstin(newGstin) ? {} : { party_gstin: cleanGstin(newGstin) }),
       })).data;
     },
     onSuccess: (r) => {
@@ -233,7 +239,7 @@ export const AddInvoicePage: React.FC = () => {
       qc.invalidateQueries({ queryKey: ['unpaid-invoices'] });
       qc.invalidateQueries({ queryKey: ['masters', company] });
       qc.invalidateQueries({ queryKey: ['pending'] });
-      setFiles([]); uploaded.current = null; refreshAttachments(); setIncluded(false);
+      setFiles([]); uploaded.current = null; refreshAttachments(); setIncluded(false); setNewGstin('');
       setCustomer(''); setInvoiceNo(''); setOwnNo(false); setCreditDays(''); setLines([newLine(lines[0].ledger.trim())]); setTried(false); setNewGroup('');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
@@ -249,7 +255,7 @@ export const AddInvoicePage: React.FC = () => {
       <PageHeader compact icon={editMode ? Pencil : FileText} title={editMode ? `Edit Invoice ${invoiceNo}` : 'Add Invoice'}
         subtitle={editMode ? 'The customer and the invoice number stay the same.' : 'A sales invoice to a customer, saved in Tally. New customers are created for you.'}
         actions={<>{!editMode && <Link to="/import?kind=invoice" className="px-3 py-2 text-xs font-bold text-text-muted hover:text-text border border-border rounded-lg">Import from Excel</Link>}
-          <select value={company} aria-label="Company" onChange={(e) => { setCompany(e.target.value); setLines([newLine()]); setGroup(''); setCustomer(''); }}
+          <select value={company} aria-label="Company" onChange={(e) => { setCompany(e.target.value); setLines([newLine()]); setGroup(''); setCustomer(''); setNewGstin(''); }}
           className="bg-surface border border-border rounded-lg px-3 py-2 text-sm font-bold text-text focus:outline-none focus:border-primary">
           {companies.length === 0 && <option value="">No company open in Tally</option>}
           <CompanyOptions companies={companies} />
@@ -334,6 +340,8 @@ export const AddInvoicePage: React.FC = () => {
               )}
             </div>
             {existing && <p className="text-xs text-success mt-2">Existing customer in Tally.</p>}
+            {s && !(editMode && !existing) && <PartyGstin company={company} party={existing || customer.trim()} exists={!!existing} saved={existing ? customerGstin : ''}
+              value={newGstin} onChange={setNewGstin} onSaved={() => { qc.invalidateQueries({ queryKey: ['invoice-setup'] }); qc.invalidateQueries({ queryKey: ['masters', company] }); }} />}
             {isNew && !editMode && (
               <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2">
                 <div className="text-sm text-text"><b>New customer:</b> "{customer.trim()}" will be created in Tally (bill-wise on).</div>
@@ -489,6 +497,10 @@ export const AddInvoicePage: React.FC = () => {
             <div className="flex justify-between gap-3"><dt className="text-text-muted">Company</dt><dd className="font-bold">{company}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-text-muted">Customer</dt>
               <dd className="font-semibold text-right truncate">{customer.trim() || '-'}{isNew && <span className="ml-1 text-2xs text-primary font-bold">NEW</span>}</dd></div>
+            {customer.trim() && (
+              <div className="flex justify-between gap-3" data-testid="preview-gstin"><dt className="text-text-muted">Customer GST number</dt>
+                <dd className={customerGstin ? 'font-mono font-bold' : 'text-text-muted'}>{customerGstin || 'Not added'}</dd></div>
+            )}
             <div className="flex justify-between gap-3"><dt className="text-text-muted">Invoice</dt><dd className="font-mono">{editMode || ownNo ? invoiceNo || '-' : s?.next_invoice_no || '-'}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-text-muted">Due</dt><dd>{due}</dd></div>
             <div className="flex justify-between border-t border-border pt-2"><dt className="text-text-muted">Amount{anyGst ? ' before GST' : ''}</dt><dd className="font-mono">{formatINR(taxable)}</dd></div>

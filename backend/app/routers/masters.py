@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from backend.app.models import User
-from backend.app.schemas import MastersResponse, BankCreateRequest, LedgerCreateRequest, GroupCreateRequest, DebitLedgerItem
+from backend.app.schemas import MastersResponse, BankCreateRequest, LedgerCreateRequest, GroupCreateRequest, DebitLedgerItem, GstinRequest
 from backend.app.deps import get_current_active_user, require_any_permission, verify_company_scope
 from backend.app.services.tally_gateway import (
     fetch_masters_or_last_known,
+    fetch_masters,
+    set_party_gstin_transaction,
     create_bank_ledger_transaction,
     create_ledger_transaction,
     create_group_transaction,
@@ -72,7 +74,41 @@ def get_masters(
         duties_and_taxes=sorted(raw_masters.get("duties_and_taxes", [])),
         debit_ledgers=debit_items,
         as_of=as_of,
+        gstin=dict(raw_masters.get("gstin") or {}),
     )
+
+
+@router.put("/gstin")
+def save_gstin(
+    req: GstinRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> dict:
+    """Save, change or remove the GST number of a vendor or customer (kept on the ledger in Tally)."""
+    verify_company_scope(req.company, current_user)
+    require_any_permission("add_bill", "add_invoice")(current_user)
+    masters = fetch_masters(req.company)
+    wanted = req.party.strip().lower()
+    party = next((n for n in list(masters.get("vendors") or []) + list(masters.get("customers") or [])
+                  if n.strip().lower() == wanted), None)
+    if not party:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"'{req.party}' is not a vendor or customer in {req.company}.")
+    old = (masters.get("gstin") or {}).get(party, "")
+    ok, why = set_party_gstin_transaction(req.company, party, req.gstin)
+    if not ok:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Tally did not save the GST number: {why}")
+    log_activity(
+        username=current_user.username,
+        role=current_user.role,
+        action="GSTIN_SAVED",
+        company=req.company,
+        target_ref=party,
+        old_values={"gstin": old},
+        new_values={"gstin": req.gstin},
+        diff_summary=f"GST number of '{party}': {old or 'none'} -> {req.gstin or 'none'}",
+        status="SUCCESS",
+    )
+    return {"success": True, "party": party, "gstin": req.gstin,
+            "message": f"GST number of {party} saved in Tally." if req.gstin else f"GST number of {party} removed in Tally."}
 
 
 @router.post("/banks", status_code=status.HTTP_201_CREATED)

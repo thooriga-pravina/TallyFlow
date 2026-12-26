@@ -65,6 +65,8 @@ export interface DebitLedgerItem {
 export interface MastersData {
   company: string;
   vendors: string[];
+  /** GST number of each ledger that has one */
+  gstin?: Record<string, string>;
   items: string[];
   banks: string[];
   /** Bank ledgers that really exist in Tally (Bank Accounts, Bank OD, Bank OCC): use these for "pay from" lists. */

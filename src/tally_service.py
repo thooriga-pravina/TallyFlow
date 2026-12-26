@@ -530,7 +530,7 @@ def get_master_ledgers(company: str = "Demo", host: str | None = None, port: int
         f'<HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>LedgerMasters</ID></HEADER>'
         f'<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>'
         f'<SVFROMDATE TYPE="Date">20200101</SVFROMDATE><SVTODATE TYPE="Date">20351231</SVTODATE></STATICVARIABLES>'
-        f'<TDL><TDLMESSAGE><COLLECTION NAME="LedgerMasters"><TYPE>Ledger</TYPE><FETCH>Name,Parent,ClosingBalance,IsBillWiseOn</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
+        f'<TDL><TDLMESSAGE><COLLECTION NAME="LedgerMasters"><TYPE>Ledger</TYPE><FETCH>Name,Parent,ClosingBalance,IsBillWiseOn,PartyGSTIN,LedGSTRegDetails.*</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
     ).encode("utf-8")
 
     try:
@@ -557,6 +557,7 @@ def get_master_ledgers(company: str = "Demo", host: str | None = None, port: int
     duties_and_taxes = []
     debit_ledgers = []
     details = {}
+    gstins = {}
 
     for l in root.findall(".//LEDGER"):
         name = l.get("NAME") or l.findtext("NAME")
@@ -575,6 +576,9 @@ def get_master_ledgers(company: str = "Demo", host: str | None = None, port: int
             bal_float = 0.0
 
         all_ledgers.append(name)
+        number = _ledger_gstin(l)
+        if number:
+            gstins[name] = number
         details[name] = {"parent": parent, "balance": bal_float,
                          "billwise": (l.findtext("ISBILLWISEON") or "").strip().lower() == "yes"}
 
@@ -707,6 +711,7 @@ def get_master_ledgers(company: str = "Demo", host: str | None = None, port: int
         "duties_and_taxes": sorted(set(duties_and_taxes)),
         "debit_ledgers": sorted(debit_ledgers, key=lambda x: (x["group"], x["name"])),
         "ledger_details": details,
+        "gstin": gstins,
         "customers": sorted(n for n, d in details.items() if _is_under(d.get("parent"), "sundry debtors", group_parents)),
         "bank_ledgers": sorted(n for n, d in details.items()
                                if any(_is_under(d.get("parent"), g, group_parents) for g in ("bank accounts", "bank od a/c", "bank occ a/c"))),
@@ -807,6 +812,79 @@ def set_ledger_pan(company: str, ledger_name: str, pan: str, host: str | None = 
     ET.SubElement(l_node, "INCOMETAXNUMBER").text = pan.strip().upper()
     xml_bytes = ET.tostring(envelope, encoding="utf-8", xml_declaration=True)
     return parse_response_status(send_tally_xml(xml_bytes, host, port))
+
+
+def _gst_entries(ledger: ET.Element) -> list[ET.Element]:
+    """A ledger's GST registration entries (TallyPrime keeps one per 'applicable from' date), oldest first."""
+    rows = [e for e in ledger.findall("LEDGSTREGDETAILS.LIST") if len(e)]
+    return sorted(rows, key=lambda e: (e.findtext("APPLICABLEFROM") or "").strip())
+
+
+def _ledger_gstin(ledger: ET.Element) -> str:
+    """The ledger's GST number: from its latest registration entry, else the older single field."""
+    rows = _gst_entries(ledger)
+    text = rows[-1].findtext("GSTIN") if rows else ledger.findtext("PARTYGSTIN")
+    return (text or "").strip().upper()
+
+
+def set_ledger_gstin(company: str, ledger_name: str, gstin: str, host: str | None = None, port: int | None = None,
+                     only_if_missing: bool = False) -> dict:
+    """Write (or with '' remove) the GST number of an existing ledger.
+
+    An Alter replaces the whole list of registration entries, so the entries Tally holds are read and sent back,
+    only the number of the latest one changed. Other ledger settings are not sent, so Tally keeps them."""
+    query = (
+        f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>TFGst</ID></HEADER>'
+        f'<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>'
+        f'<TDL><TDLMESSAGE><COLLECTION NAME="TFGst"><TYPE>Ledger</TYPE><FETCH>Name,PartyGSTIN,LedGSTRegDetails.*</FETCH></COLLECTION></TDLMESSAGE></TDL>'
+        f'</DESC></BODY></ENVELOPE>'
+    ).encode("utf-8")
+    raw = send_tally_xml(query, host, port, timeout=60)
+    try:
+        root = None if "<LINEERROR>" in raw else ET.fromstring(raw)
+    except ET.ParseError:
+        root = None
+    if root is None:
+        return {"success": False, "errors": 1, "line_error": "Could not read the ledger from Tally (nothing was changed)."}
+    wanted = ledger_name.strip().lower()
+    found = next((l for l in root.findall(".//LEDGER") if (l.get("NAME") or l.findtext("NAME") or "").strip().lower() == wanted), None)
+    if found is None:  # an Alter of a missing name would create a ledger
+        return {"success": False, "errors": 1, "line_error": f"'{ledger_name}' is not a ledger in {company}."}
+    if only_if_missing and _ledger_gstin(found):
+        return _already_there()
+    name = found.get("NAME") or found.findtext("NAME")
+    gstin = gstin.strip().upper()
+
+    envelope = ET.Element("ENVELOPE")
+    header = ET.SubElement(envelope, "HEADER")
+    ET.SubElement(header, "VERSION").text = "1"
+    ET.SubElement(header, "TALLYREQUEST").text = "Import"
+    ET.SubElement(header, "TYPE").text = "Data"
+    ET.SubElement(header, "ID").text = "All Masters"
+    body = ET.SubElement(envelope, "BODY")
+    static_vars = ET.SubElement(ET.SubElement(body, "DESC"), "STATICVARIABLES")
+    ET.SubElement(static_vars, "SVCURRENTCOMPANY").text = company
+    msg = ET.SubElement(ET.SubElement(body, "DATA"), "TALLYMESSAGE")
+    node = ET.SubElement(msg, "LEDGER", {"NAME": name, "ACTION": "Alter"})
+    ET.SubElement(node, "NAME").text = name
+    ET.SubElement(node, "PARTYGSTIN").text = gstin
+
+    rows = [{c.tag: (c.text or "").strip() for c in e if not len(c) and (c.text or "").strip()} for e in _gst_entries(found)]
+    if not rows and gstin:
+        rows = [{"APPLICABLEFROM": "20170701"}]  # the day GST began, so earlier vouchers of the party are covered
+    if rows:
+        last = rows[-1]
+        last["GSTIN"] = gstin
+        kind = last.get("GSTREGISTRATIONTYPE", "")
+        if gstin and (not kind or kind.lower().startswith(("unregistered", "unknown"))):
+            last["GSTREGISTRATIONTYPE"] = "Regular"
+        elif not gstin and kind.lower() == "regular":
+            last["GSTREGISTRATIONTYPE"] = "Unregistered/Consumer"
+    for row in rows:
+        entry = ET.SubElement(node, "LEDGSTREGDETAILS.LIST")
+        for tag, text in row.items():
+            ET.SubElement(entry, tag).text = text
+    return parse_response_status(send_tally_xml(ET.tostring(envelope, encoding="utf-8", xml_declaration=True), host, port))
 
 
 def _master_names(company: str, kind: str, host: str | None = None, port: int | None = None) -> set[str] | None:

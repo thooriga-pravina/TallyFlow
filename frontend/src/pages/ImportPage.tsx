@@ -14,17 +14,21 @@ import { downloadError, downloadFile } from '../utils/download';
 import { apiError } from '../utils/customerChanges';
 import { formatINR } from '../utils/formatters';
 
-type Kind = 'bill' | 'invoice';
+type Kind = 'bill' | 'invoice' | 'payment' | 'receipt';
+const KINDS: Kind[] = ['bill', 'invoice', 'payment', 'receipt'];
 type Label = 'ready' | 'check' | 'new' | 'problem';
 export interface ImportLine { row?: number; amount: number | null; gst_rate: number; gst_amount?: number | null; item?: string; group?: string; ledger?: string; description?: string }
 export interface ImportDocData {
   date: string | null; party: string; ref: string; gst_kind: 'intra' | 'inter' | null; credit_days: number | null; lines: ImportLine[];
-  tds?: { mode: string | null; section: string; rate: number | null; reason: string }; customer_group?: string;
+  tds?: { mode: string | null; section: string; rate: number | null; reason: string }; customer_group?: string; gstin?: string;
+  // payments and receipts (one row each)
+  amount?: number | null; mode?: string; bank_account?: string; instrument_ref?: string; instrument_date?: string | null;
+  tds_amount?: number | null; writeoff_amount?: number | null; roundoff_amount?: number | null;
 }
 export interface ImportDocRow {
   id: number; seq: number; rows: number[]; data: ImportDocData; label: Label; messages: { level: string; text: string }[];
   include: boolean; accept_new: boolean; status: 'waiting' | 'posted' | 'pending' | 'failed' | 'skipped' | 'undone'; postable: boolean;
-  result: { preview?: { base: number; gst: number; total: number; tds?: number; tds_text?: string; party?: string }; voucher_no?: string | null; ref?: string; message?: string; undo_error?: string };
+  result: { preview?: { base: number; gst: number; total: number; tds?: number; tds_text?: string; party?: string; gstin?: string }; voucher_no?: string | null; ref?: string; message?: string; undo_error?: string };
 }
 export interface ImportBatch {
   id: string; company: string; kind: Kind; file_name: string; status: 'checked' | 'posting' | 'done' | 'undone'; docs: ImportDocRow[];
@@ -37,7 +41,14 @@ export interface NewName {
   create?: boolean; group?: string; pan?: string | null; confirm_similar?: boolean; twins?: string[];
 }
 
-const WORD = { bill: 'bill', invoice: 'invoice' } as const;
+const WORD = { bill: 'bill', invoice: 'invoice', payment: 'payment', receipt: 'receipt' } as const;
+const TITLE = { bill: 'Bill', invoice: 'Invoice', payment: 'Payment', receipt: 'Receipt' } as const;
+const TAB = { bill: 'Supplier bills', invoice: 'Sales invoices', payment: 'Payments', receipt: 'Receipts' } as const;
+const PERMISSION = { bill: 'add_bill', invoice: 'add_invoice', payment: 'pay_bill', receipt: 'receive_payment' } as const;
+const isMoney = (k: Kind) => k === 'payment' || k === 'receipt';
+const isSupplier = (k: Kind) => k === 'bill' || k === 'payment';
+const NUMBER = { bill: 'Bill no', invoice: 'Invoice no', payment: 'Bill no', receipt: 'Invoice no' } as const;
+const perKind = <T,>(value: T): Record<Kind, T> => ({ bill: value, invoice: value, payment: value, receipt: value });
 const LABEL: Record<Label, { text: string; cls: string }> = {
   ready: { text: 'Ready', cls: 'bg-success/10 text-success border-success/40' },
   check: { text: 'Check', cls: 'bg-warn/10 text-warn border-warn/40' },
@@ -54,18 +65,18 @@ const remembered = (company: string, kind: Kind) => { try { return sessionStorag
 
 const dmy = (s?: string | null) => (s && s.length === 10 ? `${s.slice(8, 10)}-${s.slice(5, 7)}-${s.slice(0, 4)}` : s || '');
 
-/** Import bills or invoices from TallyFlow's Excel template: check, fix, post in date order, result, undo. */
+/** Import bills, invoices, payments or receipts from TallyFlow's Excel template: check, fix, post in date order, result, undo. */
 export const ImportPage: React.FC = () => {
   const { hasPermission } = useAuth();
   const { success, error } = useToast();
   const qc = useQueryClient();
   const { companies, company, setCompany } = useCompanies();
   const [sp, setSp] = useSearchParams();
-  const canBill = hasPermission('add_bill'), canInvoice = hasPermission('add_invoice');
-  const kind: Kind = sp.get('kind') === 'invoice' && canInvoice ? 'invoice' : canBill ? 'bill' : 'invoice';
+  const allowed = KINDS.filter((k) => hasPermission(PERMISSION[k]));
+  const kind: Kind = allowed.find((k) => k === sp.get('kind')) || allowed[0] || 'bill';
   // Each tab keeps its own open import and chosen file: switching Bills <-> Invoices loses nothing
-  const [batches, setBatches] = useState<Record<Kind, ImportBatch | null>>({ bill: null, invoice: null });
-  const [files, setFiles] = useState<Record<Kind, File | null>>({ bill: null, invoice: null });
+  const [batches, setBatches] = useState<Record<Kind, ImportBatch | null>>(perKind<ImportBatch | null>(null));
+  const [files, setFiles] = useState<Record<Kind, File | null>>(perKind<File | null>(null));
   const batch = batches[kind];
   const file = files[kind];
   const setBatchOf = (b: ImportBatch) => { setBatches((x) => ({ ...x, [b.kind]: b })); remember(b.company, b.kind, b.id); };
@@ -97,7 +108,7 @@ export const ImportPage: React.FC = () => {
   }, [company, kind, batches]);
   const template = async () => {
     setBusy('template');
-    try { await downloadFile('/imports/template', { kind, company: company || undefined }, `TallyFlow_${kind === 'bill' ? 'Bill' : 'Invoice'}_Import_Template.xlsx`); }
+    try { await downloadFile('/imports/template', { kind, company: company || undefined }, `TallyFlow_${TITLE[kind]}_Import_Template.xlsx`); }
     catch (e) { error('Download failed', await downloadError(e, 'Could not make the template.')); }
     finally { setBusy(''); }
   };
@@ -183,26 +194,26 @@ export const ImportPage: React.FC = () => {
       {askUndo && batch && (
         <ConfirmDeleteModal title="Undo this import?" confirmLabel={busy === 'undo' ? 'Deleting...' : `Yes, delete ${posted} from Tally`} busy={busy === 'undo'}
           onClose={() => setAskUndo(false)} onConfirm={undo}>
-          Every {word} this file posted ({posted}) is deleted from Tally, each by its own Tally id, and their TDS / GST records are cancelled.
-          A {word} that has a {kind === 'bill' ? 'payment' : 'receipt'} against it is not deleted: it is listed afterwards.
+          Every {word} this file posted ({posted}) is deleted from Tally, each by its own Tally id{isMoney(kind) ? `, and the ${kind === 'payment' ? 'bills' : 'invoices'} they paid are open again.` : ', and their TDS / GST records are cancelled.'}
+          {!isMoney(kind) && ` A ${word} that has a ${kind === 'bill' ? 'payment' : 'receipt'} against it is not deleted: it is listed afterwards.`}
         </ConfirmDeleteModal>
       )}
       {editing && batch && <EditDocModal kind={kind} company={batch.company} doc={editing} onClose={() => setEditing(null)} onSave={(data) => change(editing, { data })} />}
 
       <PageHeader compact icon={FileSpreadsheet} title="Import from Excel"
         subtitle={`Many ${word}s at once from TallyFlow's template. Every ${word} is checked before anything goes to Tally.`}
-        actions={<><select value={company} aria-label="Company" onChange={(e) => { setCompany(e.target.value); setBatches({ bill: null, invoice: null }); setFiles({ bill: null, invoice: null }); }}
+        actions={<><select value={company} aria-label="Company" onChange={(e) => { setCompany(e.target.value); setBatches(perKind<ImportBatch | null>(null)); setFiles(perKind<File | null>(null)); }}
           className="bg-surface border border-border rounded-lg px-3 py-2 text-sm font-bold text-text focus:outline-none focus:border-primary">
           {companies.length === 0 && <option value="">No company open in Tally</option>}
           <CompanyOptions companies={companies} />
         </select></>} />
 
-      {canBill && canInvoice && (
+      {allowed.length > 1 && (
         <div className="flex gap-1.5" role="tablist" aria-label="What to import">
-          {(['bill', 'invoice'] as Kind[]).map((k) => (
+          {allowed.map((k) => (
             <button key={k} type="button" role="tab" aria-selected={kind === k} onClick={() => pickKind(k)}
               className={`px-4 py-2 rounded-lg text-xs font-bold border ${kind === k ? 'bg-primary/10 text-primary border-primary/40' : 'border-border text-text-muted hover:text-text hover:bg-surface-raised'}`}>
-              {k === 'bill' ? 'Supplier bills' : 'Sales invoices'}</button>))}
+              {TAB[k]}</button>))}
         </div>
       )}
 
@@ -210,10 +221,10 @@ export const ImportPage: React.FC = () => {
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="rounded-xl border border-border bg-surface p-5 space-y-4" aria-label="Upload">
             <ol className="space-y-3 text-sm text-text">
-              <li><b>1. Download the template</b> for {company || 'the company'} and fill one row per line of a {word}.
+              <li><b>1. Download the template</b> for {company || 'the company'} and fill one row {isMoney(kind) ? `for each ${word}` : `per line of a ${word}`}.
                 <button type="button" onClick={template} disabled={busy === 'template'}
                   className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border font-semibold hover:bg-surface-raised disabled:opacity-50">
-                  <Download className="w-4 h-4" /> {busy === 'template' ? 'Making...' : `${word === 'bill' ? 'Bill' : 'Invoice'} template`}</button></li>
+                  <Download className="w-4 h-4" /> {busy === 'template' ? 'Making...' : `${TITLE[kind]} template`}</button></li>
               <li><b>2. Choose the filled file.</b> Nothing goes to Tally yet.
                 <input key={kind} type="file" accept=".xlsx" aria-label="Excel file" onChange={(e) => setFile(e.target.files?.[0] || null)}
                   className="mt-2 block w-full text-sm file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border file:border-border file:bg-surface-raised file:font-semibold" /></li>
@@ -305,9 +316,9 @@ export const ImportPage: React.FC = () => {
               <thead className="bg-surface-raised text-text-muted"><tr>
                 <th className="px-3 py-2.5 text-left font-semibold w-8"><span className="sr-only">Post</span></th>
                 <th className="px-3 py-2.5 text-left font-semibold">Rows</th><th className="px-3 py-2.5 text-left font-semibold">Date</th>
-                <th className="px-3 py-2.5 text-left font-semibold">{kind === 'bill' ? 'Supplier' : 'Customer'}</th>
-                <th className="px-3 py-2.5 text-left font-semibold">{kind === 'bill' ? 'Bill no' : 'Invoice no'}</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Total</th>
+                <th className="px-3 py-2.5 text-left font-semibold">{isSupplier(kind) ? 'Supplier' : 'Customer'}</th>
+                <th className="px-3 py-2.5 text-left font-semibold">{NUMBER[kind]}</th>
+                <th className="px-3 py-2.5 text-right font-semibold">{isMoney(kind) ? 'Amount' : 'Total'}</th>
                 <th className="px-3 py-2.5 text-left font-semibold">What TallyFlow found</th><th className="px-3 py-2.5" /></tr></thead>
               <tbody>
                 {shown.map((d) => {
@@ -320,8 +331,10 @@ export const ImportPage: React.FC = () => {
                       <td className="px-3 py-2 font-mono text-xs text-text-muted">{d.rows.length > 1 ? `${d.rows[0]}-${d.rows[d.rows.length - 1]}` : d.rows[0]}</td>
                       <td className="px-3 py-2 font-mono whitespace-nowrap">{dmy(d.data.date)}</td>
                       <td className="px-3 py-2"><div className="font-semibold text-text">{p?.party || d.data.party || '-'}</div>
-                        {d.data.lines.length > 1 && <div className="text-2xs text-text-muted">{d.data.lines.length} lines</div>}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{d.result.ref || d.data.ref || <span className="text-text-muted">next number</span>}</td>
+                        {d.data.lines.length > 1 && <div className="text-2xs text-text-muted">{d.data.lines.length} lines</div>}
+                        {(p?.gstin || d.data.gstin) && <div className="text-2xs font-mono text-text-muted">GSTIN {p?.gstin || d.data.gstin}</div>}
+                        {d.data.mode && <div className="text-2xs text-text-muted">{d.data.mode}{d.data.mode !== 'Cash' && d.data.bank_account ? ` · ${d.data.bank_account}` : ''}</div>}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{d.result.ref || d.data.ref || <span className="text-text-muted">{kind === 'receipt' ? 'on account' : kind === 'payment' ? '-' : 'next number'}</span>}</td>
                       <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{p ? formatINR(p.total) : '-'}
                         {p?.gst ? <div className="text-2xs text-text-muted">GST {formatINR(p.gst)}</div> : null}
                         {p?.tds_text ? <div className="text-2xs text-text-muted">{p.tds_text}</div> : null}</td>
@@ -377,15 +390,22 @@ const lbl = 'block text-xs font-semibold text-text-muted mb-1';
 /** Fix one bill / invoice of an import: its own fields and its lines. Saved data is checked again at once. */
 export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDocRow; onClose: () => void; onSave: (data: Partial<ImportDocData>) => void }> = ({ kind, company, doc, onClose, onSave }) => {
   const [d, setD] = useState<ImportDocData>(() => JSON.parse(JSON.stringify(doc.data)));
-  const masters = useQuery<{ vendors?: string[]; customers?: string[]; items?: string[]; income_ledgers?: string[]; groups?: string[] }>({
+  const masters = useQuery<{ vendors?: string[]; customers?: string[]; items?: string[]; income_ledgers?: string[]; groups?: string[]; bank_ledgers?: string[] }>({
     queryKey: ['masters', company], queryFn: async () => (await api.get('/masters', { params: { company } })).data, enabled: !!company, staleTime: 30000,
   });
-  const names = (kind === 'bill' ? masters.data?.vendors : masters.data?.customers) || [];
+  const names = (isSupplier(kind) ? masters.data?.vendors : masters.data?.customers) || [];
+  const banks = masters.data?.bank_ledgers || [];
   const setLine = (i: number, k: keyof ImportLine, v: unknown) => setD((x) => ({ ...x, lines: x.lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)) }));
   const num = (v: string) => (v.trim() === '' ? null : Number(v));
   const save = (e: React.FormEvent) => {
     e.preventDefault();
-    const out: Partial<ImportDocData> = { date: d.date, party: d.party.trim(), ref: d.ref.trim(), gst_kind: d.gst_kind, credit_days: d.credit_days, lines: d.lines };
+    if (isMoney(kind)) {
+      onSave({ date: d.date, party: d.party.trim(), ref: d.ref.trim(), amount: d.amount ?? null, mode: d.mode || '', bank_account: (d.bank_account || '').trim(),
+        instrument_ref: (d.instrument_ref || '').trim(), instrument_date: d.instrument_date || null,
+        ...(kind === 'receipt' ? { tds_amount: d.tds_amount ?? null, writeoff_amount: d.writeoff_amount ?? null, roundoff_amount: d.roundoff_amount ?? null } : {}) });
+      return;
+    }
+    const out: Partial<ImportDocData> = { date: d.date, party: d.party.trim(), ref: d.ref.trim(), gst_kind: d.gst_kind, credit_days: d.credit_days, lines: d.lines, gstin: (d.gstin || '').trim() };
     if (kind === 'bill') out.tds = d.tds; else out.customer_group = d.customer_group;
     onSave(out);
   };
@@ -402,16 +422,33 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
           <datalist id="import-names">{names.map((n) => <option key={n} value={n} />)}</datalist>
           <div className="grid gap-3 sm:grid-cols-4">
             <label><span className={lbl}>Date</span><input type="date" aria-label="Date" value={d.date || ''} onChange={(e) => setD({ ...d, date: e.target.value || null })} className={input} /></label>
-            <label className="sm:col-span-2"><span className={lbl}>{kind === 'bill' ? 'Supplier (as in Tally)' : 'Customer'}</span>
-              <input list="import-names" aria-label={kind === 'bill' ? 'Supplier' : 'Customer'} value={d.party} onChange={(e) => setD({ ...d, party: e.target.value })} className={input} /></label>
-            <label><span className={lbl}>{kind === 'bill' ? 'Bill no' : 'Invoice no (empty = next)'}</span><input aria-label="Number" value={d.ref} onChange={(e) => setD({ ...d, ref: e.target.value })} className={`${input} font-mono`} /></label>
+            <label className="sm:col-span-2"><span className={lbl}>{isSupplier(kind) ? 'Supplier (as in Tally)' : 'Customer'}</span>
+              <input list="import-names" aria-label={isSupplier(kind) ? 'Supplier' : 'Customer'} value={d.party} onChange={(e) => setD({ ...d, party: e.target.value })} className={input} /></label>
+            <label><span className={lbl}>{kind === 'invoice' ? 'Invoice no (empty = next)' : kind === 'receipt' ? 'Invoice no (empty = on account)' : 'Bill no'}</span><input aria-label="Number" value={d.ref} onChange={(e) => setD({ ...d, ref: e.target.value })} className={`${input} font-mono`} /></label>
+            {isMoney(kind) ? (<>
+              <label><span className={lbl}>Amount</span><input type="number" step="0.01" aria-label="Amount" value={d.amount ?? ''} onChange={(e) => setD({ ...d, amount: num(e.target.value) })} className={`${input} text-right font-mono`} /></label>
+              <label><span className={lbl}>Paid by</span>
+                <select aria-label="Paid by" value={d.mode || ''} onChange={(e) => setD({ ...d, mode: e.target.value })} className={input}>
+                  <option value="">-</option><option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Bank Cheque">Cheque</option><option value="Net Banking (NEFT)">NEFT / RTGS</option></select></label>
+              <label className="sm:col-span-2"><span className={lbl}>Bank account</span>
+                <select aria-label="Bank account" value={d.bank_account || ''} disabled={d.mode === 'Cash'} onChange={(e) => setD({ ...d, bank_account: e.target.value })} className={input}>
+                  <option value="">-</option>{d.bank_account && !banks.includes(d.bank_account) && <option value={d.bank_account}>{d.bank_account}</option>}
+                  {banks.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
+              <label><span className={lbl}>UTR / cheque no</span><input aria-label="UTR or cheque number" value={d.instrument_ref || ''} onChange={(e) => setD({ ...d, instrument_ref: e.target.value })} className={`${input} font-mono`} /></label>
+              <label><span className={lbl}>Cheque date</span><input type="date" aria-label="Cheque date" value={d.instrument_date || ''} onChange={(e) => setD({ ...d, instrument_date: e.target.value || null })} className={input} /></label>
+              {kind === 'receipt' && ([['tds_amount', 'TDS deducted'], ['writeoff_amount', 'Written off'], ['roundoff_amount', 'Rounded off']] as const).map(([k, t]) => (
+                <label key={k}><span className={lbl}>{t}</span><input type="number" step="0.01" aria-label={t} value={d[k] ?? ''} onChange={(e) => setD({ ...d, [k]: num(e.target.value) })} className={input} /></label>))}
+            </>) : (<>
             <label><span className={lbl}>GST type</span>
               <select aria-label="GST type" value={d.gst_kind || ''} onChange={(e) => setD({ ...d, gst_kind: (e.target.value || null) as ImportDocData['gst_kind'] })} className={input}>
                 <option value="">CGST + SGST (default)</option><option value="intra">CGST + SGST</option><option value="inter">IGST</option></select></label>
             <label><span className={lbl}>Credit days</span><input type="number" min={0} max={365} aria-label="Credit days" value={d.credit_days ?? ''} onChange={(e) => setD({ ...d, credit_days: num(e.target.value) })} className={input} /></label>
+            <label><span className={lbl}>GST number</span><input aria-label="GST number" value={d.gstin || ''} maxLength={15} onChange={(e) => setD({ ...d, gstin: e.target.value.toUpperCase() })} className={`${input} font-mono`} /></label>
             {kind === 'invoice' && <label className="sm:col-span-2"><span className={lbl}>New customer group</span>
               <input aria-label="New customer group" value={d.customer_group || ''} onChange={(e) => setD({ ...d, customer_group: e.target.value })} className={input} /></label>}
+            </>)}
           </div>
+          {!isMoney(kind) && (
           <div>
             <div className={lbl}>Lines</div>
             <table className="w-full text-xs"><tbody>
@@ -427,6 +464,7 @@ export const EditDocModal: React.FC<{ kind: Kind; company: string; doc: ImportDo
                 </tr>))}
             </tbody></table>
           </div>
+          )}
           {kind === 'bill' && (
             <div className="grid gap-3 sm:grid-cols-4">
               <label><span className={lbl}>TDS</span>

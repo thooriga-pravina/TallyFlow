@@ -1,4 +1,4 @@
-"""Excel import of bills and invoices: template, upload and check, fix, post (a few at a time), result file, undo."""
+"""Excel import of bills, invoices, payments and receipts: template, upload and check, fix, post (a few at a time), result file, undo."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.app.services import tally_gateway
 
 router = APIRouter(prefix="/api/imports", tags=["Excel import"])
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-KIND = "^(bill|invoice)$"
+KIND = "^(bill|invoice|payment|receipt)$"
 
 
 def _need(user: User, kind: str) -> None:
@@ -40,8 +40,8 @@ def template(kind: str = Query(..., pattern=KIND), company: Optional[str] = Quer
         verify_company_scope(company, current_user)
         try:
             m = tally_gateway.fetch_masters(company)
-            parties = list(m.get("vendors" if kind == "bill" else "customers") or [])
-            ledgers = list(m.get("items" if kind == "bill" else "income_ledgers") or [])
+            parties = list(m.get("vendors" if kind in ei.SUPPLIER_KINDS else "customers") or [])
+            ledgers = list(m.get({"bill": "items", "invoice": "income_ledgers"}.get(kind, "bank_ledgers")) or [])
             groups = list(m.get("groups" if kind == "bill" else "income_groups") or [])
         except Exception:  # noqa: BLE001 - Tally offline: the plain template still works
             pass
@@ -50,7 +50,7 @@ def template(kind: str = Query(..., pattern=KIND), company: Optional[str] = Quer
                 for s in db.query(TdsSection).order_by(TdsSection.id).all()] if kind == "bill" else []
     body = tpl.build(kind, sections, parties, ledgers, groups, company or "")
     safe = "".join(c if c.isalnum() else "_" for c in (company or ""))
-    return _file(body, f"TallyFlow_{'Bill' if kind == 'bill' else 'Invoice'}_Import_Template{('_' + safe) if safe else ''}.xlsx")
+    return _file(body, f"TallyFlow_{kind.title()}_Import_Template{('_' + safe) if safe else ''}.xlsx")
 
 
 @router.post("")

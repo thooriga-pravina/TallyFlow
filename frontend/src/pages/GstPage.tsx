@@ -17,7 +17,7 @@ import { GstFixModal } from '../components/Gst/GstFixModal';
 type Heads = { CGST: number; SGST: number; IGST: number };
 interface Month { month: string; output: Heads; input: Heads; output_total: number; input_total: number; net: number }
 interface RateRow { side: 'output' | 'input'; rate: number | null; taxable: number; CGST: number; SGST: number; IGST: number; gst: number; count: number }
-interface Vch { date: string; type: string; number: string; ref: string; party: string; side: 'output' | 'input'; return: boolean; taxable: number; CGST: number; SGST: number; IGST: number; gst: number; rate: number | null }
+interface Vch { date: string; type: string; number: string; ref: string; party: string; gstin?: string; side: 'output' | 'input'; return: boolean; taxable: number; CGST: number; SGST: number; IGST: number; gst: number; rate: number | null }
 export interface GstReport {
   company: string; date_from: string; date_to: string;
   totals: { output: number; input: number; net: number; vouchers: number; output_heads: Heads; input_heads: Heads };
@@ -70,7 +70,7 @@ export const GstPage: React.FC = () => {
   const d = q.data;
   const rows = useMemo(() => {
     const f = find.trim().toLowerCase();
-    return (d?.vouchers || []).filter((v) => (!side || v.side === side) && (!f || `${v.party} ${v.number} ${v.ref} ${v.type}`.toLowerCase().includes(f)));
+    return (d?.vouchers || []).filter((v) => (!side || v.side === side) && (!f || `${v.party} ${v.gstin || ''} ${v.number} ${v.ref} ${v.type}`.toLowerCase().includes(f)));
   }, [d, find, side]);
   const view = pageOf(rows, page, size);
   const choose = (k: 'this' | 'last' | 'quarter' | 'year') => { setPreset(k); setRange(period(k)); setPage(1); };
@@ -213,7 +213,8 @@ export const GstPage: React.FC = () => {
                     <td className={`${td} font-mono whitespace-nowrap`}>{dmy(v.date)}</td>
                     <td className={td}><span className={`text-xs font-bold px-2 py-0.5 rounded-full mr-1.5 ${v.side === 'output' ? 'bg-info/10 text-info' : 'bg-success/10 text-success'}`}>{v.side === 'output' ? 'Sale' : 'Purchase'}{v.return ? ' return' : ''}</span>
                       {v.type} {v.number}{v.ref && <span className="text-xs text-text-muted"> · {v.ref}</span>}</td>
-                    <td className={td}>{v.party || '-'}</td>
+                    <td className={td}>{v.party || '-'}
+                      {v.party && <span className="block text-xs font-mono text-text-muted">{v.gstin ? `GSTIN ${v.gstin}` : 'GSTIN not added'}</span>}</td>
                     <td className={`${td} text-right font-mono`}>{formatINR(v.taxable)}</td>
                     <td className={`${td} text-right font-mono`}>{v.CGST ? formatINR(v.CGST) : '-'}</td>
                     <td className={`${td} text-right font-mono`}>{v.SGST ? formatINR(v.SGST) : '-'}</td>

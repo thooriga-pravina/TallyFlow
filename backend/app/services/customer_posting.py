@@ -8,11 +8,11 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from backend.app.models import User
-from backend.app.services import attachments, credit_terms, invoices, receipts, tally_gateway, voucher_folders
+from backend.app.services import attachments, credit_terms, gstin, invoices, receipts, tally_gateway, voucher_folders
 from backend.app.services.supplier_report import iso
 from src.audit_service import log_activity
 
@@ -48,11 +48,17 @@ class InvoiceRequest(BaseModel):
     gst_kind: str = Field("intra", pattern="^(intra|inter)$", description="intra: CGST + SGST; inter: IGST")
     credit_days: Optional[int] = Field(None, ge=0, le=365)
     attachment_ids: List[str] = Field(default_factory=list, description="Uploaded copies of the invoice (POST /api/attachments first)")
+    party_gstin: str = Field("", description="GST number of a NEW customer, saved on the ledger after posting")
     # one-line form (kept for older screens / API users)
     sales_ledger: str = ""
     description: str = Field("", max_length=200)
     amount: float = 0
     gst_rate: float = Field(0, ge=0, le=100)
+
+    @field_validator("party_gstin")
+    @classmethod
+    def _gstin(cls, v):
+        return gstin.clean(v)
 
     @model_validator(mode="after")
     def _one_line_form(self):
@@ -261,6 +267,7 @@ def post_invoice(db: Session, req: InvoiceRequest, user: User, tag: str, invoice
     if not res.get("success"):
         raise _tally_err(res, "invoice")
     invoices.remember_number(db, req.company, invoice_no)
+    gst_note = "" if replace else gstin.save_after_posting(req.company, customer, req.party_gstin)
     attachments.link(db, atts, kind="invoice", ref=invoice_no, vendor=customer, user=user)
     total = fig["total"]
     details_rec = {"company": req.company, "date": d.replace("-", ""), "vendor": customer, "ref": invoice_no,
@@ -286,7 +293,7 @@ def post_invoice(db: Session, req: InvoiceRequest, user: User, tag: str, invoice
         "taxable": fig["taxable"], "taxes": [{"name": n, "amount": a} for n, a, _x in tax_ledgers],
         "voucher_no": rec.vch_no, "vch_type": rec.vch_type or "Sales", "tally_id": tag,
         "credit_days": days, "created": res.get("created", []),
-        "message": f"Invoice {invoice_no} for {receipts._money(total)} {'changed' if replace else 'saved'} for {customer}.",
+        "message": f"Invoice {invoice_no} for {receipts._money(total)} {'changed' if replace else 'saved'} for {customer}.{gst_note}",
     }
 
 

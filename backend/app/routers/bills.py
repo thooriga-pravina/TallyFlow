@@ -23,7 +23,7 @@ from backend.app.deps import (
     require_permission,
     verify_company_scope,
 )
-from backend.app.services import attachments, bill_gst, credit_terms, pending_queue, tds_master, tds_register, unpaid_bills, voucher_folders
+from backend.app.services import attachments, bill_gst, credit_terms, gstin, pending_queue, tds_master, tds_register, unpaid_bills, voucher_folders
 from backend.app.services.tally_gateway import (
     fetch_open_companies_or_last_known,
     fetch_unpaid_bills_or_last_known,
@@ -377,6 +377,7 @@ def post_bill(db: Session, current_user: User, req: BillCreateRequest) -> dict:
     attachments.link(db, atts, kind="bill", ref=req.ref, vendor=req.vendor, user=current_user)
     rec = voucher_folders.record(db, tag=tag, company=req.company, kind="bill", details=_bill_details(req, dec),
                                  user=current_user, atts=atts)
+    msg += gstin.save_after_posting(req.company, req.vendor, req.party_gstin)
     out = {"success": True, "message": msg, "ref": req.ref, "company": req.company,
            "attachments": [a.id for a in atts], "voucher_no": rec.vch_no, "vch_type": rec.vch_type,
            "folder": voucher_folders.to_dict(rec)["full_path"], "tally_id": tag}
