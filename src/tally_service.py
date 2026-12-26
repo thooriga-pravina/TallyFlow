@@ -28,6 +28,10 @@ from src import tally_connection
 from src.tally_connection import resolve as resolve_tally
 from src.tally_sync import launch_tally
 from src.app_paths import get_state_dir, get_data_dir
+from src import voucher_copy
+
+# The dates the voucher copy covers (the range of _vendor_vouchers_query).
+COPY_FROM, COPY_TO = "20200101", "20351231"
 
 
 def check_tally_online(host: str | None = None, port: int | None = None, timeout: float = 1.5) -> bool:
@@ -303,6 +307,14 @@ def find_voucher_by_tag(
     year, month = int(d[:4]), int(d[4:6])
     start_y, start_m = (year - 1, 12) if month == 1 else (year, month - 1)
     end_y, end_m = (year + 1, 1) if month == 12 else (year, month + 1)
+    if COPY_FROM <= d <= COPY_TO:
+        root = _all_vouchers(company, host, port, timeout=15)
+        needle = f"[{narration_tag}]"
+        for v in root.iter("VOUCHER"):
+            if needle in (v.findtext("NARRATION") or ""):
+                return {"voucher_no": (v.findtext("VOUCHERNUMBER") or "").strip(),
+                        "type": (v.findtext("VOUCHERTYPENAME") or "").strip(), "date": to_tally_date(v.findtext("DATE") or "") or d}
+        # not in the copy: ask Tally directly before saying it is not there
     query = (
         '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE>'
         '<ID>TFTaggedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES>'
@@ -2099,9 +2111,14 @@ def _vendor_vouchers_query(company: str) -> bytes:
         f'<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>'
         f'<SVFROMDATE TYPE="Date">20200101</SVFROMDATE><SVTODATE TYPE="Date">20351231</SVTODATE></STATICVARIABLES>'
         f'<TDL><TDLMESSAGE><COLLECTION NAME="VendorVouchers"><TYPE>Voucher</TYPE>'
-        f'<FETCH>Date,VoucherTypeName,VoucherNumber,MasterID,Narration,Reference,IsCancelled,IsOptional,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount,AllLedgerEntries.BillAllocations.Name,AllLedgerEntries.BillAllocations.BillType,AllLedgerEntries.BillAllocations.Amount,AllLedgerEntries.BillAllocations.BillCreditPeriod</FETCH>'
+        f'<FETCH>Date,VoucherTypeName,VoucherNumber,MasterID,AlterID,Narration,Reference,IsCancelled,IsOptional,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount,AllLedgerEntries.BillAllocations.Name,AllLedgerEntries.BillAllocations.BillType,AllLedgerEntries.BillAllocations.Amount,AllLedgerEntries.BillAllocations.BillCreditPeriod</FETCH>'
         f'</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
     ).encode("utf-8")
+
+
+def _all_vouchers(company: str, host: str | None, port: int | None, timeout: int = 60) -> ET.Element:
+    """Every voucher of `company` (ledger lines, bill references), from the local copy brought up to date."""
+    return voucher_copy.vouchers_root(company, send_tally_xml, _vendor_vouchers_query(company), host, port, timeout)
 
 
 def _party_transactions(root: ET.Element, names_lower: set[str], side: str = "supplier") -> dict[str, list[dict]]:
@@ -2261,7 +2278,7 @@ def get_supplier_transactions(
         raise ConnectionError("Tally Prime is offline")
     if company not in get_open_companies(host, port):
         raise LookupError(f"Company '{company}' is not open in Tally Prime")
-    root = ET.fromstring(send_tally_xml(_vendor_vouchers_query(company), host, port, timeout=60))
+    root = _all_vouchers(company, host, port)
     names = {v.strip().lower() for v in vendors if v.strip()}
     by_lower = _with_opening(company, _party_transactions(root, names, side), names, side, host, port)
     return {v: by_lower.get(v.strip().lower(), []) for v in vendors if v.strip()}
@@ -2291,7 +2308,7 @@ def get_vendor_statement(
         raise LookupError(f"Company '{company}' is not open in Tally Prime")
 
     try:
-        root = ET.fromstring(send_tally_xml(_vendor_vouchers_query(company), host, port))
+        root = _all_vouchers(company, host, port, timeout=15)
     except Exception:
         return {
             "vendor": vendor_name,
@@ -3293,12 +3310,15 @@ def get_voucher_numbers(company: str, vch_type: str, date_from: str, date_to: st
     if company not in get_open_companies(host, port):
         raise LookupError(f"Company '{company}' is not open in Tally Prime")
     f, t = date_from.replace("-", ""), date_to.replace("-", "")
-    q = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>TFVchNos</ID></HEADER>'
-         f'<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>'
-         f'<SVFROMDATE TYPE="Date">{f}</SVFROMDATE><SVTODATE TYPE="Date">{t}</SVTODATE></STATICVARIABLES>'
-         f'<TDL><TDLMESSAGE><COLLECTION NAME="TFVchNos"><TYPE>Voucher</TYPE><FETCH>Date,VoucherTypeName,VoucherNumber</FETCH>'
-         f'</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>').encode("utf-8")
-    root = ET.fromstring(send_tally_xml(q, host, port, timeout=60))
+    if f >= COPY_FROM and t <= COPY_TO:
+        root = _all_vouchers(company, host, port)
+    else:
+        q = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>TFVchNos</ID></HEADER>'
+             f'<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>'
+             f'<SVFROMDATE TYPE="Date">{f}</SVFROMDATE><SVTODATE TYPE="Date">{t}</SVTODATE></STATICVARIABLES>'
+             f'<TDL><TDLMESSAGE><COLLECTION NAME="TFVchNos"><TYPE>Voucher</TYPE><FETCH>Date,VoucherTypeName,VoucherNumber</FETCH>'
+             f'</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>').encode("utf-8")
+        root = ET.fromstring(send_tally_xml(q, host, port, timeout=60))
     out = []
     for v in root.findall(".//VOUCHER"):
         d = (v.findtext("DATE") or "").strip()[:8]
