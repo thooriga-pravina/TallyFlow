@@ -175,7 +175,11 @@ def get_unpaid_bills(
         except Exception:
             pass
     terms_cache: dict = {}
-    unpaid_bills.add_due(all_unpaid, lambda c: terms_cache.setdefault(c, credit_terms.get_terms(db, c)))
+    def terms_for(c: str):          # one look-up per company, not one per bill
+        if c not in terms_cache:
+            terms_cache[c] = credit_terms.get_terms(db, c)
+        return terms_cache[c]
+    unpaid_bills.add_due(all_unpaid, terms_for)
     if due:
         all_unpaid = unpaid_bills.due_filter(all_unpaid, due)
 

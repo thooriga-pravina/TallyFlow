@@ -17,6 +17,7 @@ const PERMISSION_FOR: Record<string, Permission | null> = {
   '/add-invoice': 'add_invoice',
   '/receive-payment': 'receive_payment',
   '/journal': 'journal',
+  '/contra': 'pay_bill',
   '/unpaid-invoices': 'customers',
   '/customers': 'customers',
 };

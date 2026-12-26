@@ -6,6 +6,8 @@ narration); pass 2 spreads payments with no target over the remaining bills, old
 
 from __future__ import annotations
 
+import heapq
+import itertools
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,47 +33,76 @@ def match_bills_and_payments(
     bills_raw: List[Dict[str, Any]], payments_raw: List[Dict[str, Any]]
 ) -> Tuple[List[BillJourneyItem], List[PaymentDisbursementDetail]]:
     """(one item per bill with the payments that settled it, payments left over = advances)."""
-    def _payment_explicitly_matches_bill(p: dict, b_vch: str, b_ref: str) -> bool:
-        p_ref = str(p.get("ref", "")).strip().lower()
-        p_narr = str(p.get("narration", "")).lower()
-        p_allocs = [str(a.get("name", "")).strip().lower() for a in p.get("allocations", []) if isinstance(a, dict)]
-        cand_keys = []
-        if b_vch and b_vch != "N/A":
-            cand_keys.append(b_vch.lower())
-        if b_ref and b_ref != "N/A":
-            cand_keys.append(b_ref.lower())
-        cand_keys = [k for k in cand_keys if k]
+    # Each payment is looked at once here, and then found by the bill numbers it can belong to. (Checking every
+    # payment against every bill took 50 seconds for 3,000 bills.)
+    allocs: List[List[dict]] = [[a for a in p.get("allocations", []) if isinstance(a, dict)] for p in payments_raw]
+    refs: List[str] = [str(p.get("ref", "")).strip().lower() for p in payments_raw]
+    narrations: List[str] = [str(p.get("narration", "")).lower() for p in payments_raw]
+    by_allocation: Dict[str, List[int]] = {}     # bill name in Tally's bill-wise allocation -> payments
+    by_ref: Dict[str, List[int]] = {}            # no allocation: the payment's reference -> payments
+    by_words: List[int] = []                     # no allocation: the narration may name a bill
+    general: List[int] = []                      # payments not marked for any particular bill
+    by_target: Dict[str, List[int]] = {}         # payments marked for one bill
+    for i, p in enumerate(payments_raw):
+        named = [a for a in (str(x.get("name", "")).strip().lower() for x in allocs[i]) if a and a not in ("on account", "advance", "n/a", "none")]
         # Tally's own bill-wise allocation is the truth: when the payment names a bill there,
         # only that name counts (a narration "QV-33585" must never match bill "QV-3").
-        named = [a for a in p_allocs if a and a not in ("on account", "advance", "n/a", "none")]
-        if named:
-            return any(k in named for k in cand_keys)
-        for k in cand_keys:
-            if p_ref == k:
-                return True
-            end = r"(?![\w/-])"  # the bill number must end here, not continue ("qv-3" vs "qv-33585")
-            pat = rf"(?:against bill:\s*|#|inv:\s*){re.escape(k)}{end}"
-            if re.search(pat, p_narr):
-                return True
-        return False
+        for name in set(named):
+            by_allocation.setdefault(name, []).append(i)
+        if not named:
+            by_ref.setdefault(refs[i], []).append(i)
+            if "#" in narrations[i] or "against bill:" in narrations[i] or "inv:" in narrations[i]:
+                by_words.append(i)
 
-    def _payment_has_explicit_target_for_other(p: dict, b_vch: str, b_ref: str) -> bool:
-        p_allocs = [str(a.get("name", "")).strip() for a in p.get("allocations", []) if isinstance(a, dict) and a.get("name")]
-        target = p_allocs[0] if p_allocs else ""
+        names = [str(x.get("name", "")).strip() for x in allocs[i] if x.get("name")]
+        target = names[0] if names else ""
         if not target:
-            p_narr = str(p.get("narration", ""))
-            if "[Against Bill: " in p_narr:
-                target = p_narr.split("[Against Bill: ")[1].split("]")[0].strip()
+            narration = str(p.get("narration", ""))
+            if "[Against Bill: " in narration:
+                target = narration.split("[Against Bill: ")[1].split("]")[0].strip()
         if not target:
             target = str(p.get("ref", "")).strip()
         if not target or target.lower() in ["n/a", "none", "", "general", "advance"]:
-            return False
-        curr_keys = [k.lower() for k in [b_vch, b_ref] if k and k != "N/A"]
-        return target.lower() not in curr_keys
+            general.append(i)
+        else:
+            by_target.setdefault(target.lower(), []).append(i)
+
+    def keys_of(b_vch: str, b_ref: str) -> List[str]:
+        return [k.lower() for k in (b_vch, b_ref) if k and k != "N/A"]
+
+    def explicit_payments(keys: List[str]) -> List[int]:
+        """Payments that name this bill, in the order they came."""
+        found = {i for k in keys for i in by_allocation.get(k, ())}
+        found.update(i for k in keys for i in by_ref.get(k, ()))
+        if by_words:
+            for k in keys:
+                end = r"(?![\w/-])"  # the bill number must end here, not continue ("qv-3" vs "qv-33585")
+                pat = re.compile(rf"(?:against bill:\s*|#|inv:\s*){re.escape(k)}{end}")
+                found.update(i for i in by_words if k in narrations[i] and pat.search(narrations[i]))
+        return sorted(found)
 
     payment_remaining = [float(p.get("paid_amount") or p.get("amount") or 0.0) for p in payments_raw]
     bill_matched_payments: Dict[int, List[PaymentDisbursementDetail]] = {idx: [] for idx in range(len(bills_raw))}
     bill_paid_amounts: Dict[int, float] = {idx: 0.0 for idx in range(len(bills_raw))}
+
+    def pay(b_idx: int, p_idx: int, take: float) -> None:
+        p = payments_raw[p_idx]
+        payment_remaining[p_idx] -= take
+        bill_paid_amounts[b_idx] += take
+        bill_matched_payments[b_idx].append(
+            PaymentDisbursementDetail(
+                    voucher_no=str(p.get("voucher_no", "N/A")),
+                    date=str(p.get("date", "N/A")),
+                    amount=take,
+                    instrument=str(p.get("instrument") or "Bank/Transfer"),
+                    bank_account=str(p.get("item") or "Bank Ledger"),
+                    reference=str(p.get("ref", "")).strip() or None,
+                    narration=str(p.get("narration", "")) or None,
+                    voucher_type=str(p.get("type") or "Payment"),
+                    is_note=bool(p.get("is_note")),
+                    master_id=str(p.get("master_id") or ""),
+                )
+        )
 
     # Pass 1: Global Explicit Matching for ALL bills first (with exact allocation balance tracking)
     for b_idx, b in enumerate(bills_raw):
@@ -80,40 +111,23 @@ def match_bills_and_payments(
         b_amt = float(b.get("bill_amount") or b.get("amount") or 0.0)
         needed = max(0.0, b_amt - bill_paid_amounts[b_idx])
 
-        for p_idx, p in enumerate(payments_raw):
+        for p_idx in explicit_payments(keys_of(b_vch, b_ref)):
             if payment_remaining[p_idx] <= 0.001 or needed <= 0.001:
                 continue
-            if _payment_explicitly_matches_bill(p, b_vch, b_ref):
-                take = min(needed, payment_remaining[p_idx])
-                named = [a for a in p.get("allocations", []) if isinstance(a, dict) and a.get("name")]
-                if len(named) > 1:   # one payment for several bills: this bill gets only what Tally marked against it
-                    mine = {k.lower() for k in (b_vch, b_ref) if k and k != "N/A"}
-                    share = sum(float(a.get("amount") or 0) for a in named if str(a["name"]).strip().lower() in mine)
-                    if share > 0:
-                        take = min(take, share)
-                payment_remaining[p_idx] -= take
-                bill_paid_amounts[b_idx] += take
-                needed -= take
-                p_ref_val = str(p.get("ref", "")).strip()
-                p_narr_val = str(p.get("narration", ""))
-                bill_matched_payments[b_idx].append(
-                    PaymentDisbursementDetail(
-                        voucher_no=str(p.get("voucher_no", "N/A")),
-                        date=str(p.get("date", "N/A")),
-                        amount=take,
-                        instrument=str(p.get("instrument") or "Bank/Transfer"),
-                        bank_account=str(p.get("item") or "Bank Ledger"),
-                        reference=p_ref_val or None,
-                        narration=p_narr_val or None,
-                        voucher_type=str(p.get("type") or "Payment"),
-                        is_note=bool(p.get("is_note")),
-                        master_id=str(p.get("master_id") or ""),
-                    )
-                )
-                if needed <= 0.001:
-                    break
+            take = min(needed, payment_remaining[p_idx])
+            named = [a for a in allocs[p_idx] if a.get("name")]
+            if len(named) > 1:   # one payment for several bills: this bill gets only what Tally marked against it
+                mine = set(keys_of(b_vch, b_ref))
+                share = sum(float(a.get("amount") or 0) for a in named if str(a["name"]).strip().lower() in mine)
+                if share > 0:
+                    take = min(take, share)
+            needed -= take
+            pay(b_idx, p_idx, take)
+            if needed <= 0.001:
+                break
 
     # Pass 2: Sequential match for remaining balance (ONLY truly unallocated / general payments)
+    first = 0                                    # general payments before this one are used up
     for b_idx, b in enumerate(bills_raw):
         b_vch = str(b.get("voucher_no", "N/A")).strip()
         b_ref = str(b.get("ref", "")).strip() or b_vch
@@ -123,33 +137,17 @@ def match_bills_and_payments(
         if needed <= 0.001 or b.get("is_active_unpaid"):
             continue
 
-        for p_idx, p in enumerate(payments_raw):
-            if payment_remaining[p_idx] <= 0.001 or needed <= 0.001:
+        while first < len(general) and payment_remaining[general[first]] <= 0.001:
+            first += 1
+        # A payment marked against another bill is never taken; in the order the payments came.
+        own = [i for k in set(keys_of(b_vch, b_ref)) for i in by_target.get(k, ())]
+        rest = itertools.islice(general, first, None)
+        for p_idx in heapq.merge(sorted(own), rest) if own else rest:
+            if payment_remaining[p_idx] <= 0.001:
                 continue
-            # If payment is explicitly marked against another bill, do not steal it!
-            if _payment_has_explicit_target_for_other(p, b_vch, b_ref):
-                continue
-
             take = min(needed, payment_remaining[p_idx])
-            payment_remaining[p_idx] -= take
-            bill_paid_amounts[b_idx] += take
             needed -= take
-            p_ref_val = str(p.get("ref", "")).strip()
-            p_narr_val = str(p.get("narration", ""))
-            bill_matched_payments[b_idx].append(
-                PaymentDisbursementDetail(
-                    voucher_no=str(p.get("voucher_no", "N/A")),
-                    date=str(p.get("date", "N/A")),
-                    amount=take,
-                    instrument=str(p.get("instrument") or "Bank/Transfer"),
-                    bank_account=str(p.get("item") or "Bank Ledger"),
-                    reference=p_ref_val or None,
-                    narration=p_narr_val or None,
-                    voucher_type=str(p.get("type") or "Payment"),
-                    is_note=bool(p.get("is_note")),
-                    master_id=str(p.get("master_id") or ""),
-                )
-            )
+            pay(b_idx, p_idx, take)
             if needed <= 0.001:
                 break
 

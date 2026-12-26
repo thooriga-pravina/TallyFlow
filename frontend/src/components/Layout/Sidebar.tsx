@@ -1,7 +1,7 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
 import {
-  BadgePercent, BarChart3, BookOpen, ChevronsLeft, ChevronsRight, CloudUpload, Coins, FilePlus2, FileSpreadsheet, FileText, HandCoins, Home,
+  ArrowLeftRight, BadgePercent, BarChart3, BookOpen, ChevronsLeft, ChevronsRight, CloudUpload, Coins, FilePlus2, FileSpreadsheet, FileText, HandCoins, Home,
   IndianRupee, Landmark, Layers, NotebookPen, Receipt, Scale, ShieldCheck, Sigma, TrendingUp, Users,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -29,6 +29,7 @@ export function useMenuGroups(): Group[] {
       { to: '/pay-bill', label: 'Payment', icon: IndianRupee, visible: hasPermission('pay_bill') },
       { to: '/add-invoice', label: 'Invoice', icon: FileText, visible: hasPermission('add_invoice') },
       { to: '/receive-payment', label: 'Receipt', icon: HandCoins, visible: hasPermission('receive_payment') },
+      { to: '/contra', label: 'Contra', hintText: 'Cash deposit, cash withdrawal and bank transfer', icon: ArrowLeftRight, visible: hasPermission('pay_bill') },
       { to: '/journal', label: 'Journal', hintText: 'Non-cash adjustments (depreciation, accruals, ledger transfers)', icon: NotebookPen, visible: hasPermission('journal') },
       { to: '/import', label: 'Import from Excel', hintText: 'Many bills, invoices, payments or receipts at once from the Excel template', icon: FileSpreadsheet, visible: hasPermission('add_bill') || hasPermission('add_invoice') || hasPermission('pay_bill') || hasPermission('receive_payment') },
     ] },

@@ -37,6 +37,7 @@ from backend.app.routers import (
     imports,
     banking,
     journals,
+    contra,
     licence as licence_router,
 )
 from backend.app.services import licence
@@ -148,6 +149,7 @@ app.include_router(tds.router)
 app.include_router(imports.router)
 app.include_router(banking.router)
 app.include_router(journals.router)
+app.include_router(contra.router)
 
 
 def _grant_permission_once(db, perm: str, if_any: set) -> None:

@@ -430,3 +430,25 @@ class JournalEntry(Base):
     undone_at = Column(DateTime, nullable=True)
     undone_by = Column(String, nullable=True)
     undo_reason = Column(Text, nullable=True)
+
+
+class ContraEntry(Base):
+    """Cash deposits, cash withdrawals and bank transfers posted to Tally Prime via TallyFlow."""
+
+    __tablename__ = "contra_entries"
+
+    id = Column(String, primary_key=True, index=True)
+    company = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False, index=True)          # deposit / withdraw / transfer
+    master_id = Column(String, nullable=False, default="")
+    voucher_date = Column(String, nullable=False)
+    from_account = Column(String, nullable=False)
+    to_account = Column(String, nullable=False)
+    amount = Column(Float, nullable=False, default=0)
+    reference = Column(String, nullable=False, default="")
+    note = Column(Text, nullable=False, default="")
+    created_by = Column(String, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    undone_at = Column(DateTime, nullable=True)
+    undone_by = Column(String, nullable=True)
+    undo_reason = Column(Text, nullable=True)

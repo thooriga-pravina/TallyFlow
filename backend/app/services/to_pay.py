@@ -49,7 +49,11 @@ def _bills(db: Session, company: str, today: str) -> tuple[List[Dict[str, Any]],
         rows.append({"company": e.company, "vendor": p.get("vendor", ""), "ref": p.get("ref", ""), "date": p.get("date", ""),
                      "amount": round(payable, 2), "item": p.get("item"), "pending": True})
     terms: dict = {}
-    unpaid_bills.add_due(rows, lambda c: terms.setdefault(c, credit_terms.get_terms(db, c)), today)
+    def terms_for(c: str):          # one look-up per company, not one per bill
+        if c not in terms:
+            terms[c] = credit_terms.get_terms(db, c)
+        return terms[c]
+    unpaid_bills.add_due(rows, terms_for, today)
     return rows, as_of
 
 

@@ -9,6 +9,7 @@ Two views of the same period:
 
 from __future__ import annotations
 
+from functools import lru_cache
 import io
 import json
 from datetime import date, datetime
@@ -26,7 +27,11 @@ STATUS_FILTER = {"all": None, "paid": "SETTLED", "part": "PARTIALLY_PAID", "unpa
 
 def iso(d: Any) -> str:
     """YYYY-MM-DD from Tally's YYYYMMDD, YYYY-MM-DD or DD-MM-YYYY; '' if unknown."""
-    s = str(d or "").strip()
+    return _iso_text(str(d or "").strip())
+
+
+@lru_cache(maxsize=8192)            # lists of thousands of bills share a few hundred dates
+def _iso_text(s: str) -> str:
     for fmt in ("%Y%m%d", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
         try:
             return datetime.strptime(s[:10] if "-" in s or "/" in s else s[:8], fmt).date().isoformat()

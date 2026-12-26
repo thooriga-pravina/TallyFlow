@@ -44,7 +44,7 @@ describe('the grouped menu', () => {
   it('an administrator sees every group', () => {
     auth.admin = true; auth.tdsOn = true;
     wrap(<Sidebar rail={false} onToggle={() => {}} />);
-    expect(names()).toEqual(['Today', 'Bill', 'Payment', 'Invoice', 'Receipt', 'Journal', 'Import from Excel', 'What to pay', 'What to collect', 'Supplier statements', 'Customer statements', 'Bank reconciliation', 'TDS', 'GST', 'Bills & payments', 'Profit & Loss', 'Trial Balance', 'Balance Sheet', 'Pending', 'Audit log']);
+    expect(names()).toEqual(['Today', 'Bill', 'Payment', 'Invoice', 'Receipt', 'Contra', 'Journal', 'Import from Excel', 'What to pay', 'What to collect', 'Supplier statements', 'Customer statements', 'Bank reconciliation', 'TDS', 'GST', 'Bills & payments', 'Profit & Loss', 'Trial Balance', 'Balance Sheet', 'Pending', 'Audit log']);
     ['Enter', 'Money', 'Tax', 'Reports', 'Admin'].forEach((g) => expect(screen.getByText(g)).toBeTruthy());
   });
 
